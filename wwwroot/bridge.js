@@ -13,16 +13,22 @@
  *   { cmd: 'window', action: 'pin', value: true|false }                 // 窗口置顶 / 取消置顶
  *   { cmd: 'ready' }                                                     // 页面就绪
  *   { cmd: 'ping' }                                                      // 连通性探测
- *   { cmd: 'setSettings', angleMode, useGrouping, startOnBoot, globalHotkey, menuOrder }
+ *   { cmd: 'setSettings', angleMode, useGrouping, startOnBoot, globalHotkey, menuOrder, language }
  *                                                                        // menuOrder：运算菜单顺序（稳定 id 数组）
+ *                                                                        // language：界面语言（zh-CN|en|ja|ko，可选）
+ *   { cmd: 'revealFile' }                                                // 用资源管理器打开当前绑定文件所在路径并定位该文件
+ *   { cmd: 'getAppInfo' }                                                // 读取应用信息（当前返回版本号，供「关于」卡片显示）
+ *   { cmd: 'openExternal', target: 'repo|releases|issues' }              // 用默认浏览器打开白名单外链（「关于」卡片）
  *   （后续任务扩展：saveAs / open / autosave / getPaper / getSettings / confirm）
  *
  * C# → JS  （通过 CoreWebView2.PostWebMessageAsJson 推送，按 type 分发）
  *   { type: 'pong' }
  *   { type: 'error', message: '...' }
  *   { type: 'pinned', value: true|false }                                // 窗口置顶状态（按钮视觉据此更新）
- *   { type: 'settings', angleMode, useGrouping, startOnBoot, globalHotkey, menuOrder }
+ *   { type: 'settings', angleMode, useGrouping, startOnBoot, globalHotkey, menuOrder, language }
  *                                                                        // menuOrder 为 null 表示无该字段（用默认顺序）
+ *                                                                        // language：界面语言（zh-CN|en|ja|ko）
+ *   { type: 'appInfo', version: '1.5.0' }                                // 应用版本号（「关于」卡片据此显示）
  *   （后续任务扩展：paper / saved / loaded 等）
  * ────────────────────────────────────────────────────────────────
  */

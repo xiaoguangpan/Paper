@@ -40,6 +40,11 @@
   var App = root.App || null;
   var Persist = root.Persist || null;
 
+  /* 取词（i18n.js 未加载时回退 key 本身，保证本模块可独立加载） */
+  function t(key, fallback) {
+    return (root.I18n && root.I18n.t) ? root.I18n.t(key, fallback) : ((fallback === undefined) ? key : fallback);
+  }
+
   /* ======================================================================
      一、按钮定义
      ----------------------------------------------------------------------
@@ -52,37 +57,38 @@
 
   /* 数组顺序 = 默认顺序（同时驱动：无保存顺序时的初始渲染 / 排序模式「重置」的目标）：
        行序 power → trig → atrig → log → const → calc → func，行内按本数组先后。
-       即幂/根(x² x³ ^ √ ³√) → 三角 → 反三角 → 对数 → 常量(π e) → 运算(% ! mod rem) → 通用函数。 */
+       即幂/根(x² x³ ^ √ ³√) → 三角 → 反三角 → 对数 → 常量(π e) → 运算(% ! mod rem) → 通用函数。
+     label 为数学符号（各语言一致，不翻译）；tipKey 为悬停提示的词条 key（见 wwwroot/i18n.js）。 */
   var BUTTONS = [
-    { id: 'x2',    label: 'x²',    insert: '^2',     back: 0, group: 'power',  tip: '平方（^2）' },
-    { id: 'x3',    label: 'x³',    insert: '^3',     back: 0, group: 'power',  tip: '立方（^3）' },
-    { id: '^',     label: '^',     insert: '^',      back: 0, group: 'power',  tip: '幂运算（如 2^5）' },
-    { id: 'sqrt',  label: '√',     insert: 'sqrt()', back: 1, group: 'power',  tip: '平方根 sqrt(x)' },
-    { id: 'cbrt',  label: '³√',    insert: 'cbrt()', back: 1, group: 'power',  tip: 'cbrt(x) 立方根' },
+    { id: 'x2',    label: 'x²',    insert: '^2',     back: 0, group: 'power',  tipKey: 'chip.x2' },
+    { id: 'x3',    label: 'x³',    insert: '^3',     back: 0, group: 'power',  tipKey: 'chip.x3' },
+    { id: '^',     label: '^',     insert: '^',      back: 0, group: 'power',  tipKey: 'chip.pow' },
+    { id: 'sqrt',  label: '√',     insert: 'sqrt()', back: 1, group: 'power',  tipKey: 'chip.sqrt' },
+    { id: 'cbrt',  label: '³√',    insert: 'cbrt()', back: 1, group: 'power',  tipKey: 'chip.cbrt' },
 
-    { id: 'sin',   label: 'sin',   insert: 'sin()',  back: 1, group: 'trig',   tip: '正弦 sin(x)' },
-    { id: 'cos',   label: 'cos',   insert: 'cos()',  back: 1, group: 'trig',   tip: '余弦 cos(x)' },
-    { id: 'tan',   label: 'tan',   insert: 'tan()',  back: 1, group: 'trig',   tip: '正切 tan(x)' },
+    { id: 'sin',   label: 'sin',   insert: 'sin()',  back: 1, group: 'trig',   tipKey: 'chip.sin' },
+    { id: 'cos',   label: 'cos',   insert: 'cos()',  back: 1, group: 'trig',   tipKey: 'chip.cos' },
+    { id: 'tan',   label: 'tan',   insert: 'tan()',  back: 1, group: 'trig',   tipKey: 'chip.tan' },
 
-    { id: 'asin',  label: 'asin',  insert: 'asin()', back: 1, group: 'atrig',  tip: '反正弦 asin(x)' },
-    { id: 'acos',  label: 'acos',  insert: 'acos()', back: 1, group: 'atrig',  tip: '反余弦 acos(x)' },
-    { id: 'atan',  label: 'atan',  insert: 'atan()', back: 1, group: 'atrig',  tip: '反正切 atan(x)' },
+    { id: 'asin',  label: 'asin',  insert: 'asin()', back: 1, group: 'atrig',  tipKey: 'chip.asin' },
+    { id: 'acos',  label: 'acos',  insert: 'acos()', back: 1, group: 'atrig',  tipKey: 'chip.acos' },
+    { id: 'atan',  label: 'atan',  insert: 'atan()', back: 1, group: 'atrig',  tipKey: 'chip.atan' },
 
-    { id: 'log',   label: 'log',   insert: 'log()',  back: 1, group: 'log',    tip: 'log(x) 10 底；log(b,x) 指定底数' },
-    { id: 'ln',    label: 'ln',    insert: 'ln()',   back: 1, group: 'log',    tip: '自然对数 ln(x)' },
+    { id: 'log',   label: 'log',   insert: 'log()',  back: 1, group: 'log',    tipKey: 'chip.log' },
+    { id: 'ln',    label: 'ln',    insert: 'ln()',   back: 1, group: 'log',    tipKey: 'chip.ln' },
 
-    { id: 'pi',    label: 'π',     insert: 'π',      back: 0, group: 'const',  tip: '圆周率 π' },
-    { id: 'e',     label: 'e',     insert: 'e',      back: 0, group: 'const',  tip: '自然常数 e' },
+    { id: 'pi',    label: 'π',     insert: 'π',      back: 0, group: 'const',  tipKey: 'chip.pi' },
+    { id: 'e',     label: 'e',     insert: 'e',      back: 0, group: 'const',  tipKey: 'chip.e' },
 
-    { id: '%',     label: '%',     insert: '%',      back: 0, group: 'calc',   tip: '百分号（50% = 0.5）；写在两个数之间则为取模' },
-    { id: '!',     label: '!',     insert: '!',      back: 0, group: 'calc',   tip: '阶乘（如 5! = 120）' },
-    { id: 'mod',   label: 'mod',   insert: 'mod()',  back: 1, group: 'calc',   tip: 'mod(a,b) 取模（结果随除数）' },
-    { id: 'rem',   label: 'rem',   insert: 'rem()',  back: 1, group: 'calc',   tip: 'rem(a,b) 取余（结果随被除数）' },
+    { id: '%',     label: '%',     insert: '%',      back: 0, group: 'calc',   tipKey: 'chip.percent' },
+    { id: '!',     label: '!',     insert: '!',      back: 0, group: 'calc',   tipKey: 'chip.fact' },
+    { id: 'mod',   label: 'mod',   insert: 'mod()',  back: 1, group: 'calc',   tipKey: 'chip.mod' },
+    { id: 'rem',   label: 'rem',   insert: 'rem()',  back: 1, group: 'calc',   tipKey: 'chip.rem' },
 
-    { id: 'abs',   label: 'abs',   insert: 'abs()',  back: 1, group: 'func',   tip: '绝对值 abs(x)' },
-    { id: 'round', label: 'round', insert: 'round()', back: 1, group: 'func',  tip: '四舍五入 round(x)' },
-    { id: 'floor', label: 'floor', insert: 'floor()', back: 1, group: 'func',  tip: '向下取整 floor(x)' },
-    { id: 'ceil',  label: 'ceil',  insert: 'ceil()', back: 1, group: 'func',   tip: '向上取整 ceil(x)' }
+    { id: 'abs',   label: 'abs',   insert: 'abs()',  back: 1, group: 'func',   tipKey: 'chip.abs' },
+    { id: 'round', label: 'round', insert: 'round()', back: 1, group: 'func',  tipKey: 'chip.round' },
+    { id: 'floor', label: 'floor', insert: 'floor()', back: 1, group: 'func',  tipKey: 'chip.floor' },
+    { id: 'ceil',  label: 'ceil',  insert: 'ceil()', back: 1, group: 'func',   tipKey: 'chip.ceil' }
   ];
 
   /* id → 定义（渲染与容错时查表） */
@@ -94,12 +100,12 @@
   /* 抽屉开合动画时长（与 style.css 的 320ms 一致），用于驱动期间的行高重排 */
   var ANIM_MS = 320;
 
-  /* 面板收起时菜单键的提示文案（单行） */
-  var TIP_COLLAPSED = '运算符号';
+  /* 面板收起时菜单键的提示文案（单行；词条 key） */
+  var TIP_COLLAPSED_KEY = 'menu.tip';
 
   /* 面板展开且非排序时菜单键的提示文案（两行：\n 由 .tip-bubble 的
-     white-space: pre-line 渲染为换行；气泡宽度按最长行自适应、高度容纳两行） */
-  var TIP_OPEN = '菜单界面右键\n排序运算符号';
+     white-space: pre-line 渲染为换行；气泡宽度按最长行自适应、高度容纳两行；词条 key） */
+  var TIP_OPEN_KEY = 'menu.tipOpen';
 
   /* ======================================================================
      二、状态与元素
@@ -125,6 +131,24 @@
   var rowIndicator = null;/* 整行插入位置指示条（行间横向） */
 
   var contextMenu = null; /* 抽屉内右键自绘菜单（懒创建） */
+  var contextMenuItem = null; /* 菜单项（语言切换时刷新其文案） */
+
+  /* 语言切换：重建气泡（提示文案）、刷新菜单键提示与右键菜单项文案 */
+  function onLanguageChanged() {
+    if (sorting) {
+      /* 排序模式下气泡本就不挂提示；仅刷新右键菜单项文案 */
+      if (contextMenuItem) contextMenuItem.textContent = t('drawer.sort');
+      return;
+    }
+    if (!dragging) renderChips();
+    if (contextMenuItem) contextMenuItem.textContent = t('drawer.sort');
+    /* 菜单键提示文案随语言变化：先清掉旧值再重挂，保证 applyToggleTip 一定刷新 */
+    if (toggle) {
+      suppressCurrentTip();
+      toggle.removeAttribute('data-tip');
+      applyToggleTip();
+    }
+  }
 
   var reflowRaf = null;   /* 开合动画期间的逐帧重排句柄 */
 
@@ -262,8 +286,8 @@
     chip.setAttribute('data-id', def.id);
     /* 排序模式下不挂提示（data-tip），避免拖动时弹出气泡；退出排序后重建恢复 */
     if (!sorting) {
-      chip.setAttribute('data-tip', def.tip);
-      chip.setAttribute('aria-label', def.tip);
+      chip.setAttribute('data-tip', t(def.tipKey));
+      chip.setAttribute('aria-label', t(def.tipKey));
     }
     chip.textContent = def.label;
     return chip;
@@ -417,7 +441,7 @@
      停在菜单键上、不会产生 mousemove，气泡文案与显隐不会刷新。 */
   function applyToggleTip() {
     if (!toggle) return;
-    var want = sorting ? null : (open ? TIP_OPEN : TIP_COLLAPSED);
+    var want = sorting ? null : (open ? t(TIP_OPEN_KEY) : t(TIP_COLLAPSED_KEY));
     var cur = toggle.getAttribute('data-tip');
     if (want === null) {
       if (cur === null) return;                /* 已无 tip：无需刷新 */
@@ -897,12 +921,13 @@
     item.type = 'button';
     item.className = 'menu-context__item';
     item.setAttribute('role', 'menuitem');
-    item.textContent = '符号排序';
+    item.textContent = t('drawer.sort');
     item.addEventListener('click', function () {
       hideContextMenu();
       enterSort();
     });
     contextMenu.appendChild(item);
+    contextMenuItem = item;
 
     var parent = doc.body || doc.documentElement;
     if (parent && parent.appendChild) parent.appendChild(contextMenu);
@@ -1024,6 +1049,9 @@
     doc.addEventListener('mouseup', onDragUp);
 
     if (Persist && Persist.onSettings) Persist.onSettings(onSettingsMsg);
+
+    /* 语言切换 → 重建气泡提示 / 菜单键提示 / 右键菜单项文案 */
+    if (root.I18n && root.I18n.onChange) root.I18n.onChange(onLanguageChanged);
   }
 
   /* ======================================================================

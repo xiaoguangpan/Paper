@@ -74,6 +74,18 @@
     throw err;
   }
 
+  /* 错误文案取词：优先 i18n（i18n.js 先于本文件加载），词条缺失时回退传入的中文兜底。
+     说明：在**使用处**调用（而非模块加载时取一次），语言切换后下一次求值即生效；
+     英文/日文/韩文词条见 wwwroot/i18n.js 的 err.* 键。 */
+  function msg(key, fallback) {
+    var i = root.I18n;
+    if (i && typeof i.t === 'function') {
+      var s = i.t(key, fallback);
+      if (s !== null && s !== undefined && s !== '') return s;
+    }
+    return fallback;
+  }
+
   /* ======================================================================
      三、词法分析
      ====================================================================== */
@@ -205,20 +217,22 @@
 
   /* 数学取模：结果符号随除数，即 a - b * floor(a/b) */
   function mathMod(a, b) {
-    if (b === 0) fail('math', '除数不能为 0');
+    if (b === 0) fail('math', msg('err.divZero', '除数不能为 0'));
     return a - b * Math.floor(a / b);
   }
 
   /* 取余：结果符号随被除数，即 a - b * trunc(a/b)（C#/JS 风格） */
   function mathRem(a, b) {
-    if (b === 0) fail('math', '除数不能为 0');
+    if (b === 0) fail('math', msg('err.divZero', '除数不能为 0'));
     return a - b * trunc(a / b);
   }
 
   /* 阶乘：仅非负整数（含 0! = 1）；>170 时超出双精度可表示范围 */
   function factorial(n) {
-    if (!isFinite(n) || n < 0 || n !== Math.floor(n)) fail('math', '阶乘仅支持非负整数');
-    if (n > 170) fail('math', '结果过大，超出计算范围');
+    if (!isFinite(n) || n < 0 || n !== Math.floor(n)) {
+      fail('math', msg('err.factorial', '阶乘仅支持非负整数'));
+    }
+    if (n > 170) fail('math', msg('err.tooLarge', '结果过大，超出计算范围'));
     var r = 1;
     for (var i = 2; i <= n; i++) r *= i;
     return r;
@@ -229,9 +243,11 @@
     return Math.log(v) / Math.LN10;
   }
 
-  var ASIN_ACOS_DOMAIN_MSG = '反正弦/反余弦的输入需在 -1 到 1 之间';
-  var LOG_ARG_MSG = '对数的真数必须大于 0';
-  var LOG_BASE_MSG = '对数的底数必须大于 0 且不等于 1';
+  /* 定义域错误文案在使用处取词（语言切换后下一次求值即生效）：
+       err.asinAcos / err.logArg / err.logBase + 中文兜底 */
+  function asinAcosDomainMsg() { return msg('err.asinAcos', '反正弦/反余弦的输入需在 -1 到 1 之间'); }
+  function logArgMsg() { return msg('err.logArg', '对数的真数必须大于 0'); }
+  function logBaseMsg() { return msg('err.logBase', '对数的底数必须大于 0 且不等于 1'); }
 
   /* 函数求值；args 为参数数组，遇到未定义情形抛出 math 类错误 */
   function evalFunction(name, args, useDeg) {
@@ -270,12 +286,12 @@
         break;
       case 'asin':
       case 'arcsin':
-        if (Math.abs(a) > 1) fail('math', ASIN_ACOS_DOMAIN_MSG);
+        if (Math.abs(a) > 1) fail('math', asinAcosDomainMsg());
         r = fromRadians(Math.asin(a), useDeg);
         break;
       case 'acos':
       case 'arccos':
-        if (Math.abs(a) > 1) fail('math', ASIN_ACOS_DOMAIN_MSG);
+        if (Math.abs(a) > 1) fail('math', asinAcosDomainMsg());
         r = fromRadians(Math.acos(a), useDeg);
         break;
       case 'atan':
@@ -295,17 +311,17 @@
         r = Math.ceil(a);
         break;
       case 'ln':
-        if (!(a > 0)) fail('math', LOG_ARG_MSG);
+        if (!(a > 0)) fail('math', logArgMsg());
         r = Math.log(a);
         break;
       case 'log':
         if (args.length === 2) {
           var base = args[0], xtrue = args[1];
-          if (!(xtrue > 0)) fail('math', LOG_ARG_MSG);
-          if (!(base > 0) || base === 1) fail('math', LOG_BASE_MSG);
+          if (!(xtrue > 0)) fail('math', logArgMsg());
+          if (!(base > 0) || base === 1) fail('math', logBaseMsg());
           r = Math.log(xtrue) / Math.log(base);
         } else {
-          if (!(a > 0)) fail('math', LOG_ARG_MSG);
+          if (!(a > 0)) fail('math', logArgMsg());
           r = log10(a);
         }
         break;
@@ -364,7 +380,7 @@
           if (isOp(t, '*')) {
             v = v * rhs;
           } else if (isOp(t, '/')) {
-            if (rhs === 0) fail('math', '除数不能为 0'); // 除数为 0
+            if (rhs === 0) fail('math', msg('err.divZero', '除数不能为 0')); // 除数为 0
             v = v / rhs;
           } else {
             v = mathMod(v, rhs);                         // 二元 % 为数学取模
@@ -579,9 +595,9 @@
         return { ok: false, error: r.error, text: r.message };  // 具体数学错误文案
       }
       if (r.error === 'math') {
-        return { ok: false, error: 'math', text: '无法计算' };
+        return { ok: false, error: 'math', text: msg('err.unknown', '无法计算') };
       }
-      return { ok: false, error: 'syntax', text: '表达式错误' };
+      return { ok: false, error: 'syntax', text: msg('err.syntax', '表达式错误') };
     }
     return { ok: true, text: formatNumber(r.value, options) };
   }

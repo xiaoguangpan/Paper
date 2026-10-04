@@ -19,6 +19,8 @@ internal sealed class TrayMenu : IDisposable
 
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
+    private readonly ToolStripMenuItem _showItem;
+    private readonly ToolStripMenuItem _exitItem;
 
     public TrayMenu(Icon? icon, Action showWindow, Action exitApplication)
     {
@@ -35,20 +37,20 @@ internal sealed class TrayMenu : IDisposable
         };
 
         // 项目高度约 32px（9pt 文本 + 上下各 8px 内边距）
-        var showItem = new ToolStripMenuItem("显示主窗口")
+        _showItem = new ToolStripMenuItem(Strings.Get("tray.show"))
         {
             Padding = new Padding(14, 8, 14, 8)
         };
-        showItem.Click += (_, _) => showWindow();
+        _showItem.Click += (_, _) => showWindow();
 
-        var exitItem = new ToolStripMenuItem("完全退出")
+        _exitItem = new ToolStripMenuItem(Strings.Get("tray.exit"))
         {
             Padding = new Padding(14, 8, 14, 8)
         };
-        exitItem.Click += (_, _) => exitApplication();
+        _exitItem.Click += (_, _) => exitApplication();
 
-        _menu.Items.Add(showItem);
-        _menu.Items.Add(exitItem);
+        _menu.Items.Add(_showItem);
+        _menu.Items.Add(_exitItem);
 
         // 弹出前给菜单整体套圆角 Region（此时尺寸已确定）
         _menu.Opening += (_, _) => ApplyRoundedRegion();
@@ -56,7 +58,7 @@ internal sealed class TrayMenu : IDisposable
         _notifyIcon = new NotifyIcon
         {
             Icon = icon ?? SystemIcons.Application,
-            Text = "计算稿纸",
+            Text = Strings.Get("app.name"),
             Visible = true,
             ContextMenuStrip = _menu
         };
@@ -73,6 +75,24 @@ internal sealed class TrayMenu : IDisposable
 
         // 双击保持有效（与单击各自触发，唤醒逻辑幂等）
         _notifyIcon.DoubleClick += (_, _) => showWindow();
+    }
+
+    /// <summary>
+    /// 应用当前语言（切换语言时调用）：刷新托盘提示（NotifyIcon.Text）与两项菜单文案。
+    /// 菜单项样式不变，只改文本；图标与回调保持不动。
+    /// </summary>
+    public void RefreshText()
+    {
+        try
+        {
+            _notifyIcon.Text = Strings.Get("app.name");
+            _showItem.Text = Strings.Get("tray.show");
+            _exitItem.Text = Strings.Get("tray.exit");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("刷新托盘文案失败: " + ex.Message);
+        }
     }
 
     /// <summary>把菜单窗口区域裁剪为圆角矩形，保留系统投影。</summary>

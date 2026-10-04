@@ -54,9 +54,7 @@ internal static class AppPaths
         }
         catch (Exception ex)
         {
-            error =
-                "当前程序文件夹不可写，请把整个程序文件夹移动到可写位置（如 D 盘）后再运行。\r\n\r\n"
-                + $"数据目录：{DataDir}\r\n原因：{ex.Message}";
+            error = Strings.Fmt("msg.dataDir", DataDir, ex.Message);
             return false;
         }
     }

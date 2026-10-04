@@ -21,6 +21,11 @@
 
   var doc = root.document || null;
 
+  /* 取词（i18n.js 未加载时回退 key 本身，保证本模块可独立加载） */
+  function t(key, fallback) {
+    return (root.I18n && root.I18n.t) ? root.I18n.t(key, fallback) : ((fallback === undefined) ? key : fallback);
+  }
+
   /* 弹窗节点（init 时获取） */
   var card = null;          /* #confirm-card */
   var titleEl = null;       /* #confirm-title */
@@ -35,9 +40,9 @@
   /* 「取消」按钮的回调（可选；旧式调用不提供时为 null） */
   var onCancelCallback = null;
 
-  /* 两个按钮的默认文案：旧式调用未指定按钮文案时使用 */
-  var DEFAULT_CANCEL_TEXT = '取消';
-  var DEFAULT_CONFIRM_TEXT = '确认删除';
+  /* 两个按钮的默认文案：旧式调用未指定按钮文案时使用（随语言取词） */
+  function defaultCancelText() { return t('cf.cancel', '取消'); }
+  function defaultConfirmText() { return t('cf.delete', '确认删除'); }
 
   /* ======================================================================
      一、小工具
@@ -72,8 +77,9 @@
   function open(a, b, c) {
     if (!card) return;
 
-    /* 与设置面板互斥：先收起设置面板，避免两个浮层同时显示 */
+    /* 与设置面板 / 「关于」浮层互斥：先收起它们，避免浮层重叠 */
     if (root.SettingsPanel && root.SettingsPanel.close) root.SettingsPanel.close();
+    if (root.SettingsPanel && root.SettingsPanel.closeAbout) root.SettingsPanel.closeAbout();
 
     var opts;
     if (a && typeof a === 'object') opts = a;
@@ -88,8 +94,8 @@
     if (messageEl && opts.message !== undefined && opts.message !== null) {
       messageEl.textContent = String(opts.message);
     }
-    setButtonText(cancelBtn, opts.cancelText, DEFAULT_CANCEL_TEXT);
-    setButtonText(confirmBtn, opts.confirmText, DEFAULT_CONFIRM_TEXT);
+    setButtonText(cancelBtn, opts.cancelText, defaultCancelText());
+    setButtonText(confirmBtn, opts.confirmText, defaultConfirmText());
 
     opened = true;
     card.hidden = false;

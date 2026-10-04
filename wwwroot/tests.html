@@ -100,6 +100,9 @@
 </table>
 
 <!-- 引擎：传统脚本（非 ES Module），file:// 下不会被 CORS 拦截 -->
+<!-- i18n.js 先行加载：引擎的错误文案经 I18n 取词；本页无 ?lang= 参数 → 默认中文，
+     下方既有断言（中文文案）因此保持不变 -->
+<script src="i18n.js"></script>
 <script src="calc-engine.js"></script>
 <script>
 /* ==========================================================================
@@ -414,7 +417,55 @@ function runAll() {
   var d = new Date();
   document.getElementById('timestamp').innerHTML =
     '运行时间：' + d.toLocaleString() + '　·　失败项已用红色标出（列：输入 / 期望 / 实际）';
+
+  /* ---- 词典完整性校验（多语言）：四张词条表的 key 集合必须完全一致 ---- */
+  var dict = checkDictCompleteness();
+  var ts = document.getElementById('timestamp');
+  ts.innerHTML += '<br>' + esc(dict.note);
+  if (!dict.ok) {
+    verdict.className = 'verdict fail';
+    verdict.textContent = '通过 ' + passCount + ' / 共 ' + total + '（另有词条校验未通过）';
+  }
 }
+
+/* 校验 wwwroot/i18n.js 里四张词条表（zh-CN / en / ja / ko）的 key 集合是否一致：
+   任一侧多出或缺少 key 都视为不一致（防漏翻 / 防拼错 key）。 */
+function checkDictCompleteness() {
+  var i18n = window.I18n;
+  if (!i18n || !i18n._dict) {
+    return { ok: true, note: '未加载 i18n.js —— 已跳过词条完整性校验' };
+  }
+
+  var langs = ['zh-CN', 'en', 'ja', 'ko'];
+  var base = i18n._dict['zh-CN'] || {};
+  var baseCount = 0;
+  var k;
+  for (k in base) {
+    if (Object.prototype.hasOwnProperty.call(base, k)) baseCount++;
+  }
+
+  var problems = [];
+  for (var l = 0; l < langs.length; l++) {
+    var table = i18n._dict[langs[l]] || {};
+    for (k in base) {
+      if (!Object.prototype.hasOwnProperty.call(base, k)) continue;
+      if (!Object.prototype.hasOwnProperty.call(table, k)) problems.push(langs[l] + ' 缺少 ' + k);
+    }
+    for (var k2 in table) {
+      if (!Object.prototype.hasOwnProperty.call(table, k2)) continue;
+      if (!Object.prototype.hasOwnProperty.call(base, k2)) problems.push(langs[l] + ' 多出 ' + k2);
+    }
+  }
+
+  if (problems.length) {
+    return { ok: false, note: '词条完整性校验未通过：' + problems.join('；') };
+  }
+  return { ok: true, note: '词条完整性校验通过：' + baseCount + ' 条 × ' + langs.length + ' 语言，key 完全一致' };
+}
+
+/* 自测页的断言以中文词条为准：无论 URL 是否带 ?lang=，都固定切到中文再跑，
+   保证本页结果稳定（多语言渲染由界面实测覆盖，不在此页断言）。 */
+if (window.I18n && window.I18n.setLanguage) window.I18n.setLanguage('zh-CN');
 
 document.getElementById('rerun').onclick = runAll;
 runAll();

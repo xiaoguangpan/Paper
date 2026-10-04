@@ -59,6 +59,11 @@
     return str.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
   }
 
+  /* 取词（i18n.js 未加载时回退 key 本身，保证本模块可独立加载） */
+  function t(key, fallback) {
+    return (root.I18n && root.I18n.t) ? root.I18n.t(key, fallback) : ((fallback === undefined) ? key : fallback);
+  }
+
   function indexOfRow(row) {
     for (var i = 0; i < rows.length; i++) {
       if (rows[i] === row) return i;
@@ -154,7 +159,7 @@
     if (!root.Tooltip || !root.Tooltip.flash) return;
     var x = lastCopyPoint ? lastCopyPoint.x : null;
     var y = lastCopyPoint ? lastCopyPoint.y : null;
-    root.Tooltip.flash('已复制', x, y, 1500);
+    root.Tooltip.flash(t('row.copied'), x, y, 1500);
   }
 
   function onCopiedMessage(message) {
@@ -255,7 +260,7 @@
       row.result.classList.remove('row__result--idle');
       row.value.textContent = r.text;
       /* 有有效结果才挂"双击复制"提示（空行与错误态不显示） */
-      if (row.result.setAttribute) row.result.setAttribute('data-tip', '双击复制');
+      if (row.result.setAttribute) row.result.setAttribute('data-tip', t('row.copy'));
     } else if (r.error === 'empty') {
       /* 空表达式：结果区只显示 "=" */
       row.result.classList.add('row__result--idle');
@@ -275,7 +280,7 @@
     if (!row.input) return;
     var isActive = (activeRow === row);
     var empty = (row.input.value === '');
-    row.input.placeholder = (isActive && empty) ? '计算公式' : '';
+    row.input.placeholder = (isActive && empty) ? t('row.placeholder') : '';
   }
 
   /* 设置当前行（高亮的唯一权威入口，保证"始终恰好一行 active"）：
@@ -313,8 +318,8 @@
       var pill = doc.createElement('button');
       pill.type = 'button';
       pill.className = 'note-pill';
-      pill.setAttribute('data-tip', '点击编辑备注');
-      pill.setAttribute('aria-label', '点击编辑备注');
+      pill.setAttribute('data-tip', t('row.noteEdit'));
+      pill.setAttribute('aria-label', t('row.noteEdit'));
       pill.textContent = row.note;
       pill.addEventListener('click', function () { startNoteEdit(row, true); });
       row.foot.appendChild(pill);
@@ -322,8 +327,8 @@
       var add = doc.createElement('button');
       add.type = 'button';
       add.className = 'note-add';
-      add.setAttribute('data-tip', '添加备注');
-      add.setAttribute('aria-label', '添加备注');
+      add.setAttribute('data-tip', t('row.noteAdd'));
+      add.setAttribute('aria-label', t('row.noteAdd'));
       add.innerHTML = PENCIL_SVG;
       add.addEventListener('click', function () { startNoteEdit(row, false); });
       row.foot.appendChild(add);
@@ -787,6 +792,17 @@
      十、初始化
      ====================================================================== */
 
+  /* 语言切换：重渲染行内动态文案（占位文字 / 结果"双击复制"提示 / 备注入口）。
+     正在编辑备注的行跳过（避免把输入框重建掉、丢失编辑态）。 */
+  function onLanguageChanged() {
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].editingNote) continue;
+      renderFoot(rows[i]);
+      syncRowResult(rows[i]);
+      updatePlaceholder(rows[i]);
+    }
+  }
+
   function init() {
     paperEl = doc.getElementById('paper');
     if (!paperEl) return;
@@ -802,6 +818,9 @@
 
     /* 复制成功回包 → 鼠标上方闪一下"已复制"（底部状态不再闪） */
     if (root.Host && root.Host.on) root.Host.on('copied', onCopiedMessage);
+
+    /* 语言切换 → 重渲染行内动态文案 */
+    if (root.I18n && root.I18n.onChange) root.I18n.onChange(onLanguageChanged);
 
     /* 窗口宽度变化 → 下一帧重算全部行高（长算式换行数变了必须重算，
        否则 overflow:hidden 会把多出来的行裁掉）。 */

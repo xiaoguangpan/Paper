@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace CalcPaper;
@@ -89,7 +90,7 @@ internal static class ShellIntegration
             string exe = Environment.ProcessPath ?? string.Empty;
             if (string.IsNullOrEmpty(exe))
             {
-                return "无法确定程序路径，未创建跳转列表任务";
+                return Strings.Get("jump.noPath");
             }
 
             var list = (ICustomDestinationList)new CDestinationList();
@@ -102,7 +103,7 @@ internal static class ShellIntegration
             link.SetPath(exe);
             link.SetArguments(ExitArgument);
             link.SetIconLocation(exe, 0);
-            link.SetDescription("完全退出计算稿纸");
+            link.SetDescription(Strings.Get("jump.desc"));
 
             // 任务项显示名取自 PKEY_Title
             var store = (IPropertyStore)link;
@@ -110,7 +111,7 @@ internal static class ShellIntegration
             var value = new PROPVARIANT
             {
                 vt = VT_LPWSTR,
-                p = Marshal.StringToCoTaskMemUni("完全退出")
+                p = Marshal.StringToCoTaskMemUni(Strings.Get("tray.exit"))
             };
             try
             {
@@ -141,13 +142,79 @@ internal static class ShellIntegration
         }
         catch (Exception ex)
         {
-            return "创建跳转列表任务失败：" + ex.Message;
+            return Strings.Fmt("jump.failed", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 用系统默认资源管理器打开指定文件所在文件夹，并选中该文件
+    /// （等价于右键「在文件夹中显示」）。成功返回 null，失败返回中文原因（绝不抛异常）。
+    /// 说明：仅负责启动 explorer；文件是否存在由调用方先行判断。
+    /// </summary>
+    public static string? RevealInExplorer(string path)
+    {
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                // /select,"<路径>"：打开所在文件夹并高亮该文件（引号是 explorer 的既定解析格式）
+                Arguments = "/select,\"" + path + "\"",
+                UseShellExecute = true
+            };
+
+            Process.Start(startInfo);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// 「关于」卡片三行外链的白名单：页面只传稳定枚举（repo / releases / issues），
+    /// 实际地址由本表决定 —— **绝不打开页面传来的任意 URL**，避免被利用。
+    /// </summary>
+    private static readonly Dictionary<string, string> ExternalTargets = new(StringComparer.Ordinal)
+    {
+        ["repo"] = "https://github.com/xu-liyan/CalcPaper",
+        ["releases"] = "https://github.com/xu-liyan/CalcPaper/releases",
+        ["issues"] = "https://github.com/xu-liyan/CalcPaper/issues"
+    };
+
+    /// <summary>
+    /// 用系统默认浏览器打开「关于」卡片里的一条外链。
+    /// target 仅接受白名单枚举（repo / releases / issues），其它一律拒绝；
+    /// 成功返回 null，失败返回中文原因（绝不抛异常）。
+    /// </summary>
+    public static string? OpenExternal(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target) ||
+            !ExternalTargets.TryGetValue(target.Trim(), out string? url))
+        {
+            return Strings.Fmt("err.unsupportedLink", target);
+        }
+
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = url,
+                UseShellExecute = true
+            };
+
+            Process.Start(startInfo);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
         }
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterWindowMessage(string lpString);
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 

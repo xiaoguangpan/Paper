@@ -181,7 +181,7 @@ internal sealed class SplashWindow : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         BackColor = Color.White;   // 与稿纸底色一致
-        Text = "计算稿纸";
+        Text = Strings.Get("app.name");
         Owner = owner;             // owned window：始终盖在主窗口之上、随其最小化而隐藏
 
         // 双缓冲自绘，避免闪烁

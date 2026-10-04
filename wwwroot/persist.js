@@ -41,8 +41,13 @@
 
   /* 未绑定（临时稿纸）时的悬停提示：按钮仍可悬停，只是点击不生效。
      临时稿纸没有可删除的文件，改为引导用户用「新建稿纸」清空内容。 */
-  var TIP_DELETE = '删除稿纸';
-  var TIP_DELETE_DISABLED = '如需清空内容，请点击左侧“新建稿纸”';
+  var TIP_DELETE_KEY = 'tool.delete';
+  var TIP_DELETE_DISABLED_KEY = 'tool.deleteOff';
+
+  /* 取词（i18n.js 未加载时回退 key 本身，保证本模块可独立加载） */
+  function t(key, fallback) {
+    return (root.I18n && root.I18n.t) ? root.I18n.t(key, fallback) : ((fallback === undefined) ? key : fallback);
+  }
 
   /* 程序化载入内容时，抑制这一次的自动保存（刚恢复/刚加载无需立刻回写） */
   var suppressAutosave = false;
@@ -147,8 +152,15 @@
      一之二、当前稿纸文件名行
      ====================================================================== */
 
-  /* 文件名行的统一前缀（需求 2：底栏显示「当前稿纸：<名字>」） */
-  var FILENAME_PREFIX = '当前稿纸：';
+  /* 文件名行的统一前缀（词条 key：底栏显示「当前稿纸：<名字>」） */
+  var FILENAME_PREFIX_KEY = 'file.prefix';
+
+  /* 未绑定（临时稿纸）时的显示名（词条 key） */
+  var FILENAME_TEMP_KEY = 'file.temp';
+
+  /* 已绑定文件时，悬停提示的第二行（换行由 .tip-bubble 的 white-space: pre-line 渲染）；
+     提示用户在文件名行上单击右键可用资源管理器打开路径并定位到该文件。 */
+  var TIP_REVEAL_KEY = 'file.revealTip';
 
   function filenameNode() {
     return doc ? doc.querySelector('.toolbar__filename') : null;
@@ -156,17 +168,32 @@
 
   /* 已绑定文件 → 显示「当前稿纸：文件名」（不含路径）；未绑定（临时稿纸）→
      显示「当前稿纸：临时稿纸」。超长文件名由 CSS 以省略号截断，
-     完整路径放进悬停提示便于查看（提示同样带「当前稿纸：」前缀）。 */
+     已绑定时悬停提示为两行：第 1 行完整路径（带「当前稿纸：」前缀）、
+     第 2 行「右键打开路径查看」；未绑定时不挂提示（右键也无操作）。 */
   function updateFilename() {
     var node = filenameNode();
     if (!node) return;
     if (boundPath) {
-      node.textContent = FILENAME_PREFIX + baseName(boundPath);
-      if (node.setAttribute) node.setAttribute('data-tip', FILENAME_PREFIX + String(boundPath));
+      node.textContent = t(FILENAME_PREFIX_KEY) + baseName(boundPath);
+      if (node.setAttribute) {
+        node.setAttribute('data-tip',
+          t(FILENAME_PREFIX_KEY) + String(boundPath) + '\n' + t(TIP_REVEAL_KEY));
+      }
     } else {
-      node.textContent = FILENAME_PREFIX + '临时稿纸';
+      node.textContent = t(FILENAME_PREFIX_KEY) + t(FILENAME_TEMP_KEY);
       if (node.removeAttribute) node.removeAttribute('data-tip');
     }
+  }
+
+  /* 文件名行单击右键：用默认资源管理器打开当前路径并定位到当前文件
+     （宿主侧 explorer.exe /select）。仅在已绑定文件时有意义；临时稿纸无操作。
+     必须 preventDefault + stopPropagation：既屏蔽浏览器/WebView2 默认右键菜单，
+     又避免落到 menu.js 的全窗口右键处理上（那里会弹「符号排序」自绘菜单）。 */
+  function onFilenameContextMenu(event) {
+    if (event && event.preventDefault) event.preventDefault();
+    if (event && event.stopPropagation) event.stopPropagation();
+    if (!boundPath) return;
+    if (Host && Host.post) Host.post('revealFile');
   }
 
   /* 绑定状态变化的统一刷新入口：删除按钮可用性 + 文件名行。
@@ -193,7 +220,7 @@
   /* 内容变化：立刻提示「正在保存…」，700ms 后写入 */
   function onRowsChanged() {
     if (suppressAutosave) return;
-    setStatusText('正在保存…');
+    setStatusText(t('status.saving'));
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
       saveTimer = null;
@@ -231,7 +258,9 @@
     if (!deleteBtn) return;
     var bound = !!boundPath;
     deleteBtn.setAttribute('aria-disabled', bound ? 'false' : 'true');
-    deleteBtn.setAttribute('data-tip', bound ? TIP_DELETE : TIP_DELETE_DISABLED);
+    deleteBtn.setAttribute('data-tip', bound ? t(TIP_DELETE_KEY) : t(TIP_DELETE_DISABLED_KEY));
+    /* 绑定态变化会覆盖 data-i18n-tip 的静态值：清掉标注，避免语言切换时被静态词条覆写 */
+    if (deleteBtn.removeAttribute) deleteBtn.removeAttribute('data-i18n-tip');
   }
 
   function onPaperMessage(msg) {
@@ -247,9 +276,9 @@
       suppressAutosave = false;
     }
 
-    if (msg.isNew) refreshStatus('新建稿纸', false);
-    else if (msg.fromAuto) refreshStatus('已恢复自动保存内容', false);
-    else refreshStatus('已加载 ' + baseName(msg.path), false);
+    if (msg.isNew) refreshStatus(t('status.new'), false);
+    else if (msg.fromAuto) refreshStatus(t('status.restored'), false);
+    else refreshStatus(t('status.loaded') + ' ' + baseName(msg.path), false);
   }
 
   function onAutosavedMessage(msg) {
@@ -260,9 +289,9 @@
         boundPath = msg.path;
         syncBoundUi();
       }
-      refreshStatus('已自动保存 ' + (msg.at ? msg.at : ''), false);
+      refreshStatus(t('status.saved') + ' ' + (msg.at ? msg.at : ''), false);
     } else {
-      refreshStatus('保存失败：' + (msg.error ? msg.error : '未知错误'), true);
+      refreshStatus(t('status.saveFailed') + (msg.error ? msg.error : t('status.unknown')), true);
     }
   }
 
@@ -272,7 +301,7 @@
     if (msg.ok) {
       boundPath = msg.path ? msg.path : boundPath;
       syncBoundUi();
-      refreshStatus('已保存到 ' + baseName(msg.path), false);
+      refreshStatus(t('status.savedTo') + ' ' + baseName(msg.path), false);
       /* 新建确认里的「另存为」：另存成功后继续完成新建（解绑 + 清空 + 落盘） */
       if (pendingNewAfterSave) {
         pendingNewAfterSave = false;
@@ -283,7 +312,7 @@
       pendingNewAfterSave = false;
     } else {
       pendingNewAfterSave = false;
-      refreshStatus('保存失败：' + (msg.error ? msg.error : '未知错误'), true);
+      refreshStatus(t('status.saveFailed') + (msg.error ? msg.error : t('status.unknown')), true);
     }
   }
 
@@ -299,11 +328,11 @@
       } finally {
         suppressAutosave = false;
       }
-      refreshStatus('已加载 ' + baseName(msg.path), false);
+      refreshStatus(t('status.loaded') + ' ' + baseName(msg.path), false);
     } else if (msg.canceled) {
       /* 用户取消：保持原状态文字 */
     } else {
-      refreshStatus(msg.error ? msg.error : '加载稿纸失败', true);
+      refreshStatus(msg.error ? msg.error : t('status.openFailed'), true);
     }
   }
 
@@ -319,7 +348,7 @@
     if (!msg) return;
 
     if (!msg.ok) {
-      refreshStatus('删除失败：' + (msg.error ? msg.error : '未知错误'), true);
+      refreshStatus(t('status.deleteFailed') + (msg.error ? msg.error : t('status.unknown')), true);
       return;
     }
     boundPath = null;
@@ -331,7 +360,7 @@
 
   function onHostErrorMessage(msg) {
     if (!msg) return;
-    refreshStatus(msg.message ? msg.message : '宿主错误', true);
+    refreshStatus(msg.message ? msg.message : t('status.hostError'), true);
   }
 
   /* 双击结果复制：成功提示改由 app.js 在鼠标上方显示「已复制」气泡（Tooltip.flash），
@@ -339,7 +368,7 @@
   function onCopiedMessage(msg) {
     if (!msg) return;
     if (msg.ok) return;
-    refreshStatus('复制失败：' + (msg.error ? msg.error : '未知错误'), true);
+    refreshStatus(t('status.copyFailed') + (msg.error ? msg.error : t('status.unknown')), true);
   }
 
   /* 宿主完全退出前的落盘请求：立即保存，然后回执 flushed（宿主最多等 1500ms） */
@@ -389,10 +418,10 @@
     var box = root.ConfirmBox;
     if (!box || !box.open) { performOpen(); return; }   /* 无弹窗能力：退化为直接加载 */
     box.open({
-      title: '加载稿纸',
-      message: '当前为临时稿纸，内容未另存，将会被清空！',
-      cancelText: '另存为',
-      confirmText: '仍然加载',
+      title: t('cf.openTitle'),
+      message: t('cf.newMsg'),
+      cancelText: t('cf.saveAs'),
+      confirmText: t('cf.stillOpen'),
       onCancel: function () {
         pendingNewAfterSave = false;   /* 只另存、不继续加载 */
         onClickSaveAs();
@@ -444,10 +473,10 @@
     var box = root.ConfirmBox;
     if (!box || !box.open) { performNew(); return; }   /* 无弹窗能力：退化为直接新建 */
     box.open({
-      title: '新建稿纸',
-      message: '当前为临时稿纸，内容未另存，将会被清空！',
-      cancelText: '另存为',
-      confirmText: '仍然新建',
+      title: t('cf.newTitle'),
+      message: t('cf.newMsg'),
+      cancelText: t('cf.saveAs'),
+      confirmText: t('cf.stillNew'),
       onCancel: function () {
         pendingNewAfterSave = true;   /* 由 onSavedMessage 在保存成功后继续新建 */
         onClickSaveAs();
@@ -466,11 +495,11 @@
     var box = root.ConfirmBox;
     if (!box || !box.open) return;
     box.open(
-      '确定删除当前稿纸文件吗？文件会被放入回收站（可从回收站恢复），界面将回到临时稿纸。',
+      t('cf.deleteMsg'),
       function () {
         if (Host && Host.post) Host.post('deletePaper');
       },
-      '删除稿纸'
+      t('cf.deleteTitle')
     );
   }
 
@@ -480,6 +509,12 @@
   function wireLocalButtons() {
     if (!doc) return;
     deleteBtn = doc.querySelector('[data-action="deletePaper"]');
+
+    /* 文件名行右键：已绑定时用资源管理器打开路径并定位文件（宿主侧 explorer /select） */
+    var nameNode = filenameNode();
+    if (nameNode && nameNode.addEventListener) {
+      nameNode.addEventListener('contextmenu', onFilenameContextMenu);
+    }
 
     var handlers = {
       'new': onClickNew,
@@ -512,6 +547,11 @@
      五、启动
      ====================================================================== */
 
+  /* 语言切换：刷新文件名行与「删除稿纸」提示（均为动态文案，不在 data-i18n 标注范围内） */
+  function onLanguageChanged() {
+    syncBoundUi();
+  }
+
   function subscribeHostMessages() {
     if (!Host || !Host.on) return;
     Host.on('settings', onSettingsMessage);
@@ -531,6 +571,9 @@
     wireHostButtons();   /* 新建 / 删除稿纸已在早退前由 wireLocalButtons 接线，此处不重复 */
 
     if (App && App.onRowsChanged) App.onRowsChanged(onRowsChanged);
+
+    /* 语言切换 → 刷新文件名行 / 删除按钮提示 */
+    if (root.I18n && root.I18n.onChange) root.I18n.onChange(onLanguageChanged);
 
     /* 启动恢复：先设置后稿纸（保证首次渲染就用对的角度制与千分位） */
     if (Host && Host.post) Host.post('getSettings');

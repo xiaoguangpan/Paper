@@ -49,7 +49,7 @@ internal sealed class GlobalHotkey : IDisposable
         if (hwnd == IntPtr.Zero ||
             !RegisterHotKey(hwnd, HotkeyId, modifiers | MOD_NOREPEAT, virtualKey))
         {
-            LastError = $"全局快捷键 {spec} 注册失败（可能已被其它程序占用）";
+            LastError = Strings.Fmt("hotkey.registerFailed", spec);
             return LastError;
         }
 
@@ -95,7 +95,7 @@ internal sealed class GlobalHotkey : IDisposable
 
         if (string.IsNullOrWhiteSpace(spec))
         {
-            error = "全局快捷键为空";
+            error = Strings.Get("hotkey.empty");
             return false;
         }
 
@@ -112,7 +112,7 @@ internal sealed class GlobalHotkey : IDisposable
 
             if (keyPart != null)
             {
-                error = $"无法识别的全局快捷键：{spec}";
+                error = Strings.Fmt("hotkey.bad", spec);
                 return false;
             }
 
@@ -121,19 +121,19 @@ internal sealed class GlobalHotkey : IDisposable
 
         if (keyPart == null)
         {
-            error = $"无法识别的全局快捷键：{spec}（缺少主键，如 Alt+C）";
+            error = Strings.Fmt("hotkey.noMainKey", spec);
             return false;
         }
 
         if (modifiers == 0)
         {
-            error = $"无法识别的全局快捷键：{spec}（至少需要一个修饰键）";
+            error = Strings.Fmt("hotkey.noModifier", spec);
             return false;
         }
 
         if (!TryParseKey(keyPart, out virtualKey))
         {
-            error = $"无法识别的全局快捷键：{spec}（不支持的主键 {keyPart}）";
+            error = Strings.Fmt("hotkey.unsupportedKey", spec, keyPart);
             return false;
         }
 

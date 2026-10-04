@@ -16,6 +16,9 @@
           全局快捷键：本地先回显 + 通知宿主持久化，冲突错误（hotkeyError）以红字提示
        5) 宿主不可用（普通浏览器打开设计稿）：面板仍能打开/查看/切换，也仍可录制
           快捷键，但只作用于本地、不发宿主消息；开机自启动开关呈不可用观感
+       6) 「关于」浮层（Task 11）：设置面板底部入口 → 独立「关于」卡片
+          （版本号经 getAppInfo 由宿主运行时回包；三行链接经 openExternal 由宿主
+          白名单用默认浏览器打开）；Esc / 点击外部 / 关闭按钮收起，与设置面板互斥
    ========================================================================== */
 
 (function (root) {
@@ -25,6 +28,17 @@
   var Host = root.Host || null;
   var App = root.App || null;
   var Persist = root.Persist || null;
+
+  /* 取词（i18n.js 未加载时回退 key 本身，保证本模块可独立加载） */
+  function t(key, fallback) {
+    return (root.I18n && root.I18n.t) ? root.I18n.t(key, fallback) : ((fallback === undefined) ? key : fallback);
+  }
+
+  /* 模板取词（词条里的 %s 替换为参数） */
+  function tf(key, a) {
+    if (root.I18n && root.I18n.tf) return root.I18n.tf(key, a);
+    return t(key);
+  }
 
   /* 面板与各控件（init 时获取） */
   var panel = null;                 /* #settings-card */
@@ -38,6 +52,19 @@
   var hotkeyErrorEl = null;         /* #settings-hotkey-error */
   var hotkeyHintEl = null;          /* #settings-hotkey-hint */
 
+  /* 「关于」浮层（入口在设置面板底部；显隐由本文件控制） */
+  var aboutCard = null;             /* #about-card */
+  var aboutEntry = null;            /* #settings-about-entry */
+  var aboutClose = null;            /* #about-close */
+  var aboutVersionEl = null;        /* #about-version */
+
+  /* 语言下拉（设置面板第一行） */
+  var langPill = null;              /* #settings-language */
+  var langValueEl = null;           /* #settings-language-value */
+  var langMenu = null;              /* #settings-language-menu */
+  var langOpened = false;           /* 下拉是否展开 */
+  var lastVersion = '';             /* 最近一次回包的版本号（语言切换时重新拼接文案） */
+
   /* 当前设置快照：打开面板时用于回显，并随宿主回发持续更新 */
   var current = {
     angleMode: 'deg',
@@ -50,12 +77,20 @@
   /* 面板是否处于展开状态 */
   var opened = false;
 
+  /* 「关于」浮层是否处于展开状态；版本号是否已向宿主拉取过（每次运行读一次） */
+  var aboutOpened = false;
+  var aboutInfoRequested = false;
+
   /* 快捷键录制状态 */
   var recording = false;
   var recordingHandler = null;
   /* 双击识别：上一次按下的键与时间戳 */
   var lastKey = null;
   var lastKeyTime = 0;
+  /* 双击键取值前缀（存储值恒为中文规范，与宿主 AppSettings.DoubleKeyPrefix 一致；
+     界面显示按当前语言本地化，见 displayHotkey） */
+  var DOUBLE_KEY_PREFIX = '双击 ';
+
   /* 双击判定的时间窗（毫秒） */
   var DOUBLE_TAP_MS = 400;
   /* 录制轻提示的自动消失计时器 */
@@ -133,7 +168,7 @@
     /* 全局快捷键胶囊（录制中不覆盖其临时文案）；
        空值显示为「未设置」 */
     if (hotkeyPill && !recording) {
-      hotkeyPill.textContent = current.globalHotkey ? current.globalHotkey : '未设置';
+      hotkeyPill.textContent = current.globalHotkey ? displayHotkey(current.globalHotkey) : t('set.hotkeyUnset');
     }
 
     /* 快捷键冲突提示（红字） */
@@ -159,6 +194,7 @@
 
   function openPanel() {
     if (!panel) return;
+    closeAbout();                     /* 与「关于」浮层互斥：打开设置前先收起关于 */
     opened = true;
     panel.hidden = false;
 
@@ -171,6 +207,7 @@
     if (!panel) return;
     if (recording) stopRecording();
     hideRecordHint();
+    closeLangMenu();
     opened = false;
     panel.hidden = true;
   }
@@ -178,6 +215,189 @@
   function togglePanel() {
     if (opened) closePanel();
     else openPanel();
+  }
+
+  /* ======================================================================
+     三之二、「关于」浮层（独立卡片；入口在设置面板底部）
+     ----------------------------------------------------------------------
+     · 打开：收起设置面板 → 显示「关于」卡片 → 首次向宿主拉取版本号
+     · 关闭：Esc / 点击卡片外部 / 右上角关闭按钮
+     · 三行链接：页面只带稳定枚举 data-target（repo / releases / issues），
+       实际打开的地址由宿主白名单决定（src/ShellIntegration.cs）；宿主不可用
+       （普通浏览器预览）时仅给轻提示，不打开任何页面
+     ====================================================================== */
+
+  function openAbout() {
+    if (!aboutCard) return;
+    closePanel();                     /* 与设置面板互斥：先收起设置面板 */
+    aboutOpened = true;
+    aboutCard.hidden = false;
+
+    /* 版本号由宿主运行时读取（读一次即可；未回包时保持「版本 —」） */
+    if (!aboutInfoRequested && hostReady() && Host && Host.post) {
+      aboutInfoRequested = true;
+      Host.post('getAppInfo');
+    }
+
+    if (aboutClose && aboutClose.focus) {
+      try { aboutClose.focus(); } catch (e) { /* 忽略 */ }
+    }
+  }
+
+  function closeAbout() {
+    if (!aboutCard) return;
+    aboutOpened = false;
+    aboutCard.hidden = true;
+  }
+
+  /* 三行链接：交给宿主用默认浏览器打开（宿主白名单校验） */
+  function onAboutLink(target) {
+    if (!target) return;
+    if (hostReady() && Host && Host.post) {
+      Host.post('openExternal', { target: target });
+    } else {
+      hint(t('about.appOnly'));
+    }
+  }
+
+  /* 版本号回包（{type:'appInfo', version}）→「版本 v2.0.0」 */
+  function onAppInfo(msg) {
+    if (!msg) return;
+    lastVersion = msg.version ? String(msg.version).replace(/^v/i, '') : '';
+    renderVersion();
+  }
+
+  /* 版本行文案（语言切换时重新拼接） */
+  function renderVersion() {
+    if (!aboutVersionEl) return;
+    aboutVersionEl.textContent = lastVersion
+      ? (t('about.version') + ' v' + lastVersion)
+      : (t('about.version') + ' —');
+  }
+
+  function onAboutKeyDown(event) {
+    if (!aboutOpened) return;
+    if (event && event.key === 'Escape') {
+      closeAbout();
+      if (event.preventDefault) event.preventDefault();
+      if (event.stopPropagation) event.stopPropagation();
+    }
+  }
+
+  function onAboutMouseDown(event) {
+    if (!aboutOpened) return;
+    var target = event ? event.target : null;
+    if (aboutCard && isInside(aboutCard, target)) return;   /* 卡片内部：不关闭 */
+    if (trigger && isInside(trigger, target)) return;       /* 设置按钮：交给它自己切换 */
+    closeAbout();
+  }
+
+  /* ======================================================================
+     三之三、语言下拉（设置面板第一行）
+     ----------------------------------------------------------------------
+     · 选项来自 I18n.LANGUAGES，语言名用各自语言书写（「中文 / English /
+       日本語 / 한국어」），不随界面语言变化
+     · 选择后：I18n.setLanguage(code) → 立即替换整页静态文案并广播各模块
+       重渲染动态文案（行 / 抽屉 / 状态栏 / 文件名行）→ 再发
+       setSettings{language} 由宿主持久化，并同步更新窗口标题 / 托盘 / 跳转列表
+     · 收起方式：再次点胶囊、点下拉外部、Esc（均**不**关闭设置面板）
+     ====================================================================== */
+
+  function langList() {
+    return (root.I18n && root.I18n.LANGUAGES) ? root.I18n.LANGUAGES : [{ code: 'zh-CN', name: '中文' }];
+  }
+
+  function currentLang() {
+    return (root.I18n && root.I18n.getLanguage) ? root.I18n.getLanguage() : 'zh-CN';
+  }
+
+  function langName(code) {
+    var list = langList();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].code === code) return list[i].name;
+    }
+    return code;
+  }
+
+  /* 重建下拉选项并同步胶囊上的当前语言名 */
+  function renderLangMenu() {
+    if (!langMenu) return;
+    while (langMenu.firstChild) langMenu.removeChild(langMenu.firstChild);
+
+    var cur = currentLang();
+    var list = langList();
+    for (var i = 0; i < list.length; i++) {
+      var opt = doc.createElement('button');
+      opt.type = 'button';
+      opt.className = (list[i].code === cur) ? 'lang-option is-on' : 'lang-option';
+      opt.setAttribute('role', 'option');
+      opt.setAttribute('data-lang', list[i].code);
+      if (list[i].code === cur) opt.setAttribute('aria-selected', 'true');
+      opt.textContent = list[i].name;
+      langMenu.appendChild(opt);
+    }
+
+    if (langValueEl) langValueEl.textContent = langName(cur);
+  }
+
+  function openLangMenu() {
+    if (!langMenu) return;
+    langOpened = true;
+    langMenu.hidden = false;
+    if (langPill) langPill.setAttribute('aria-expanded', 'true');
+    renderLangMenu();
+  }
+
+  function closeLangMenu() {
+    if (!langMenu) return;
+    langOpened = false;
+    langMenu.hidden = true;
+    if (langPill) langPill.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleLangMenu() {
+    if (langOpened) closeLangMenu();
+    else openLangMenu();
+  }
+
+  /* 选中某语言：立即切换界面文案 → 通知宿主持久化（宿主同步窗口标题/托盘/跳转列表） */
+  function chooseLanguage(code) {
+    closeLangMenu();
+    if (!code) return;
+    if (!(root.I18n && root.I18n.setLanguage && root.I18n.isSupported(code))) return;
+
+    root.I18n.setLanguage(code);   /* 内部会 applyDom + 广播 onChange（各模块自渲染） */
+    renderLangMenu();
+    render();                      /* 快捷键胶囊等按新语言重渲染 */
+    renderVersion();
+
+    if (hostReady() && Host && Host.post) {
+      Host.post('setSettings', { language: code });
+    }
+  }
+
+  /* 点下拉外部 / 按 Esc：只收起下拉，不关设置面板 */
+  function onLangDocMouseDown(event) {
+    if (!langOpened) return;
+    var target = event ? event.target : null;
+    if (langPill && isInside(langPill, target)) return;    /* 胶囊：交给它自己切换 */
+    if (langMenu && isInside(langMenu, target)) return;    /* 选项：交给其点击处理 */
+    closeLangMenu();
+  }
+
+  function onLangKeyDown(event) {
+    if (!langOpened) return;
+    if (event && event.key === 'Escape') {
+      consume(event);
+      closeLangMenu();
+    }
+  }
+
+  /* 语言切换后的本模块重渲染（其它模块各自注册了自己的 onChange） */
+  function onLanguageChanged() {
+    renderLangMenu();
+    render();
+    renderVersion();
   }
 
   /* ======================================================================
@@ -206,7 +426,7 @@
      失败时宿主会回发实际状态（回滚）并用 error 提示。 */
   function toggleBoot() {
     if (!hostReady()) {
-      hint('开机自启动仅在应用内可用');
+      hint(t('set.appOnly'));
       return;
     }
     if (Host && Host.post) {
@@ -249,10 +469,24 @@
     return key;
   }
 
-  /* 双击键的显示文案：如「双击 Alt」「双击 F5」「双击 CapsLock」「双击 Tab」 */
+  /* 双击键的显示文案：如「双击 Alt」「双击 F5」「双击 CapsLock」「双击 Tab」
+     （词条 set.hotkeyDoubleTap 内用 %s 占位；存储值仍是中文规范「双击 Alt」，
+      见 displayHotkey 的说明） */
   function doubleTapLabel(key) {
     var name = isModifierKey(key) ? modifierLabel(key) : key;
-    return '双击 ' + name;
+    return tf('set.hotkeyDoubleTap', name);
+  }
+
+  /* 存储值 → 显示文案：globalHotkey 的存储格式恒为中文规范
+     （组合键「Alt+C」或双击键「双击 Alt」，宿主据此解析），
+     显示时按当前语言本地化——中文直接显示，其它语言用词条模板重建。
+     例：en「Double-tap Alt」/ ja「Alt を 2 回」/ ko「Alt 두 번」。 */
+  function displayHotkey(value) {
+    var spec = (value === null || value === undefined) ? '' : String(value);
+    if (spec.indexOf(DOUBLE_KEY_PREFIX) !== 0) return spec;   /* 组合键：原样显示 */
+    var name = spec.substring(DOUBLE_KEY_PREFIX.length);
+    if (!name) return spec;
+    return tf('set.hotkeyDoubleTap', name);
   }
 
   /* 主键名归一：单字符大写（c → C）；少数常用键映射为短名 */
@@ -319,7 +553,7 @@
     lastKeyTime = 0;
     hideRecordHint();
     if (hotkeyPill) {
-      hotkeyPill.textContent = '按下快捷键…';
+      hotkeyPill.textContent = t('set.hotkeyRec');
       hotkeyPill.classList.add('is-recording');
     }
     recordingHandler = function (event) { onRecordingKeyDown(event); };
@@ -388,7 +622,7 @@
     if (!name) { consume(event); return; }
     if (!hasMod) {
       consume(event);
-      showRecordHint('需配合修饰键，或双击修饰键/功能键');
+      showRecordHint(t('set.hotkeyHint'));
       return;
     }
     consume(event);
@@ -431,6 +665,13 @@
 
   function onSettings(msg) {
     if (!msg) return;
+
+    /* 语言以宿主回发为准（启动时为宿主读到的持久化值 / 系统默认值；
+       与当前一致时不做任何事，避免无谓的重渲染） */
+    if (typeof msg.language === 'string' && root.I18n && root.I18n.isSupported &&
+        root.I18n.isSupported(msg.language) && root.I18n.getLanguage() !== msg.language) {
+      root.I18n.setLanguage(msg.language);
+    }
 
     if (msg.angleMode === 'deg' || msg.angleMode === 'rad') current.angleMode = msg.angleMode;
     if (msg.useGrouping === true || msg.useGrouping === false) current.useGrouping = msg.useGrouping;
@@ -522,6 +763,59 @@
       doc.addEventListener('mousedown', onDocumentMouseDown);
     }
 
+    /* 「关于」浮层：入口行 / 关闭按钮 / 三行链接（data-target 为稳定枚举） */
+    aboutCard = doc.getElementById('about-card');
+    aboutEntry = doc.getElementById('settings-about-entry');
+    aboutClose = doc.getElementById('about-close');
+    aboutVersionEl = doc.getElementById('about-version');
+
+    onClick(aboutEntry, function () { openAbout(); });
+    onClick(aboutClose, function () { closeAbout(); });
+
+    var aboutLinks = (doc.querySelectorAll ? doc.querySelectorAll('.about-link') : []) || [];
+    for (var k = 0; k < aboutLinks.length; k++) {
+      (function (el) {
+        var target = el.getAttribute ? el.getAttribute('data-target') : '';
+        onClick(el, function () { onAboutLink(target); });
+      })(aboutLinks[k]);
+    }
+
+    if (doc.addEventListener) {
+      doc.addEventListener('keydown', onAboutKeyDown);
+      doc.addEventListener('mousedown', onAboutMouseDown);
+    }
+
+    /* 版本号回包（宿主 → 页面） */
+    if (Host && Host.on) Host.on('appInfo', onAppInfo);
+
+    /* 语言下拉：胶囊切换开合 + 选项委托点击 + 点外部 / Esc 收起 */
+    langPill = doc.getElementById('settings-language');
+    langValueEl = doc.getElementById('settings-language-value');
+    langMenu = doc.getElementById('settings-language-menu');
+
+    onClick(langPill, function () { toggleLangMenu(); });
+    if (langMenu && langMenu.addEventListener) {
+      langMenu.addEventListener('click', function (event) {
+        var el = event ? event.target : null;
+        while (el && el !== langMenu) {
+          if (el.getAttribute && el.getAttribute('data-lang')) {
+            chooseLanguage(el.getAttribute('data-lang'));
+            return;
+          }
+          el = el.parentNode || null;
+        }
+      });
+    }
+    if (doc.addEventListener) {
+      doc.addEventListener('mousedown', onLangDocMouseDown);
+      doc.addEventListener('keydown', onLangKeyDown, true);   /* 捕获：先于面板 Esc 收起处理 */
+    }
+    renderLangMenu();
+
+    /* 语言切换 → 本模块重渲染（下拉当前值 / 快捷键胶囊 / 版本行） */
+    if (root.I18n && root.I18n.onChange) root.I18n.onChange(onLanguageChanged);
+    renderVersion();
+
     /* 跟随宿主回发的真实设置 */
     if (Persist && Persist.onSettings) Persist.onSettings(onSettings);
 
@@ -536,7 +830,10 @@
   root.SettingsPanel = {
     open: openPanel,
     close: closePanel,
-    toggle: togglePanel
+    toggle: togglePanel,
+    openAbout: openAbout,
+    closeAbout: closeAbout,
+    isAboutOpen: function () { return aboutOpened; }
   };
 
   if (doc && doc.readyState === 'loading') {

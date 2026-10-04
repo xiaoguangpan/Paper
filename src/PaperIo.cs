@@ -23,9 +23,13 @@ internal sealed class PaperDocument
 
 /// <summary>
 /// 应用级设置（settings.json）：
-/// { angleMode, useGrouping, lastFilePath, globalHotkey }。
+/// { angleMode, useGrouping, lastFilePath, globalHotkey, language }。
 /// globalHotkey 为**唯一**的全局快捷键设置值：组合键串（如 "Alt+C"）、
 /// 双击键串（如 "双击 Alt"），空串表示「未设置」（不注册热键、不启用双击键）。
+///   ⚠ globalHotkey 的**存储格式恒为中文规范**（双击键前缀「双击 」是宿主的解析依据），
+///     界面按当前语言本地化显示（见 wwwroot/settings.js 的 displayHotkey）。
+/// language 为界面语言（zh-CN / en / ja / ko）；null/缺失表示「未显式选择」，
+/// 启动时由 Strings.ResolveStartupLanguage 按系统显示语言推断。
 /// 注意：startOnBoot 不写入本文件，以注册表为唯一来源。
 /// </summary>
 internal sealed class AppSettings
@@ -33,7 +37,7 @@ internal sealed class AppSettings
     /// <summary>默认全局快捷键。</summary>
     public const string DefaultGlobalHotkey = "Alt+C";
 
-    /// <summary>双击键取值前缀（如 "双击 F5"）。</summary>
+    /// <summary>双击键取值前缀（如 "双击 F5"；**存储格式恒为中文规范**）。</summary>
     public const string DoubleKeyPrefix = "双击 ";
 
     public string AngleMode { get; set; } = "deg";
@@ -44,6 +48,9 @@ internal sealed class AppSettings
 
     /// <summary>唤醒窗口的全局快捷键（组合键串 / "双击 XXX" / 空串表示未设置）。</summary>
     public string GlobalHotkey { get; set; } = DefaultGlobalHotkey;
+
+    /// <summary>界面语言（zh-CN / en / ja / ko）；null 表示未显式选择（跟随系统）。</summary>
+    public string? Language { get; set; }
 }
 
 /// <summary>
@@ -53,8 +60,8 @@ internal sealed class AppSettings
 /// </summary>
 internal static class PaperIo
 {
-    /// <summary>结构非法时统一使用的错误文案。</summary>
-    public const string InvalidPaperMessage = "文件不是有效的稿纸格式";
+    /// <summary>结构非法时统一使用的错误文案（随界面语言取词）。</summary>
+    public static string InvalidPaperMessage => Strings.Get("err.invalidPaper");
 
     /// <summary>写盘用 JSON 选项：缩进 + 中文不转义 + camelCase 属性名 + 反序列化大小写不敏感。</summary>
     public static readonly JsonSerializerOptions JsonOptions = new()
@@ -80,12 +87,12 @@ internal static class PaperIo
     {
         if (string.IsNullOrWhiteSpace(path))
         {
-            return (null, "文件路径为空", null);
+            return (null, Strings.Get("err.pathEmpty"), null);
         }
 
         if (!File.Exists(path))
         {
-            return (null, "文件不存在", null);
+            return (null, Strings.Get("err.fileNotFound"), null);
         }
 
         string text;
@@ -95,7 +102,7 @@ internal static class PaperIo
         }
         catch (Exception ex)
         {
-            return (null, "读取文件失败：" + ex.Message, null);
+            return (null, Strings.Fmt("err.readFailed", ex.Message), null);
         }
 
         JsonDocument document;
@@ -154,7 +161,7 @@ internal static class PaperIo
     {
         if (string.IsNullOrWhiteSpace(path))
         {
-            return "文件路径为空";
+            return Strings.Get("err.pathEmpty");
         }
 
         var document = new PaperDocument
@@ -170,7 +177,7 @@ internal static class PaperIo
         }
         catch (Exception ex)
         {
-            return "写入文件失败：" + ex.Message;
+            return Strings.Fmt("err.writeFailed", ex.Message);
         }
     }
 
@@ -242,7 +249,7 @@ internal static class PaperIo
     {
         if (string.IsNullOrWhiteSpace(path))
         {
-            return "文件路径为空";
+            return Strings.Get("err.pathEmpty");
         }
 
         try
@@ -252,7 +259,7 @@ internal static class PaperIo
         }
         catch (Exception ex)
         {
-            return "写入设置失败：" + ex.Message;
+            return Strings.Fmt("err.writeSettingsFailed", ex.Message);
         }
     }
 
@@ -302,7 +309,9 @@ internal static class PaperIo
             AngleMode = (settings.AngleMode == "rad") ? "rad" : "deg",
             UseGrouping = settings.UseGrouping,
             LastFilePath = string.IsNullOrWhiteSpace(settings.LastFilePath) ? null : settings.LastFilePath,
-            GlobalHotkey = settings.GlobalHotkey?.Trim() ?? string.Empty
+            GlobalHotkey = settings.GlobalHotkey?.Trim() ?? string.Empty,
+            /* 非法语言一律规整为 null（跟随系统），避免脏值写盘 */
+            Language = Strings.Normalize(settings.Language)
         };
     }
 
@@ -452,7 +461,7 @@ internal static class RecycleBin
     {
         if (string.IsNullOrWhiteSpace(path))
         {
-            return "文件路径为空";
+            return Strings.Get("err.pathEmpty");
         }
 
         try
@@ -473,19 +482,19 @@ internal static class RecycleBin
             int result = SHFileOperation(ref op);
             if (result != 0)
             {
-                return $"送入回收站失败（Shell 错误码 {result}）";
+                return Strings.Fmt("err.recycleCode", result);
             }
 
             if (op.fAnyOperationsAborted)
             {
-                return "删除操作被中止";
+                return Strings.Get("err.recycleAborted");
             }
 
             return null;
         }
         catch (Exception ex)
         {
-            return "送入回收站失败：" + ex.Message;
+            return Strings.Fmt("err.recycleFailed", ex.Message);
         }
     }
 

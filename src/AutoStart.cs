@@ -25,7 +25,10 @@ internal static class AutoStart
     /// <summary>当前用户级 Run 键路径。</summary>
     public const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    /// <summary>注册表值名。</summary>
+    /// <summary>
+    /// Run 注册表值名。**有意不随界面语言变化**：它是本软件在注册表中的身份标识，
+    /// 换了会导致旧注册项残留、IsEnabled 判不出、用户需重新勾选一次。
+    /// </summary>
     public const string ValueName = "计算稿纸";
 
     // ======================================================================
@@ -68,7 +71,7 @@ internal static class AutoStart
         }
         catch (Exception ex)
         {
-            error = "读取开机自启动注册项失败：" + ex.Message;
+            error = Strings.Fmt("boot.readFailed", ex.Message);
             return false;
         }
     }
@@ -92,7 +95,7 @@ internal static class AutoStart
             using RegistryKey? key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
             if (key == null)
             {
-                return "无法打开开机自启动注册项，设置未生效（可能权限不足）";
+                return Strings.Get("boot.openFailed");
             }
 
             if (!enabled)
@@ -105,12 +108,12 @@ internal static class AutoStart
             string path = ResolveExePath(exePath);
             if (string.IsNullOrWhiteSpace(path))
             {
-                return "无法确定程序路径，开机自启动未生效";
+                return Strings.Get("boot.noPath");
             }
 
             if (!IsValidExePath(path))
             {
-                return "程序路径非法，开机自启动未生效：" + path;
+                return Strings.Fmt("boot.badPath", path);
             }
 
             // 写入命令行：exe 路径（双引号包裹，容忍空格）+ --autostart
@@ -119,7 +122,7 @@ internal static class AutoStart
         }
         catch (Exception ex)
         {
-            return "写入开机自启动注册项失败：" + ex.Message;
+            return Strings.Fmt("boot.writeFailed", ex.Message);
         }
     }
 

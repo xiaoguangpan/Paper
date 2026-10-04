@@ -1219,3 +1219,222 @@ html.hover-off .win-btn--pin.is-pinned:hover {
   background: #F4B343;
   color: #fff;
 }
+
+/* ==========================  本轮改动追加（「关于」）  ==========================
+   说明：仅在文件末尾追加规则；不改动上方任何既有规则与视觉令牌。
+   1) 设置面板底部的「关于计算稿纸」次要入口行；
+   2) 「关于」浮层卡片：基底复用 .settings-card（白底 / 圆角 12 / 无硬边框 /
+      柔和阴影 / 同款内边距），与设置面板、确认弹窗同一套语言；宽度沿用基底
+      的 268px（三张卡片同宽），居中定位与尺寸约束与 #settings-card 完全同款。
+   定稿为设计稿「变体 A」：居中品牌区 + 三行链接 + 版权脚注。 */
+
+/* ---------- 1) 设置面板底部的「关于」入口行 ---------- */
+.settings-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  margin-top: 4px;
+  padding: 9px 0 2px;
+  border: 0;
+  border-top: 1px solid #f4f5f7;   /* 与 .settings-item 之间的分隔线同款 */
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  color: #7c828b;                  /* 默认淡色：弱化"次要入口"的观感 */
+  text-align: left;
+  cursor: default;
+  transition: color .12s ease;
+}
+.settings-entry:hover { color: #2b2e33; }
+
+/* 入口左侧：信息图标（圆圈 + 中间的 i）+ 文案 */
+.settings-entry__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-entry__icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+.settings-entry__chevron {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: #c3c7cd;
+}
+
+/* ---------- 2)「关于」浮层卡片 ---------- */
+.about-card {
+  /* 居中定位与尺寸约束：与 #settings-card / .confirm-card 完全同款 */
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  max-height: calc(100% - 40px);
+  overflow-y: auto;
+}
+
+/* 品牌区：图标 / 名称 / 版本号，居中排布 */
+.about-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 4px 0 14px;
+}
+.about-brand__icon {
+  display: block;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;              /* 与应用图标自身的圆角观感一致 */
+}
+.about-brand__name {
+  margin-top: 9px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #2f3237;
+}
+.about-brand__version {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #9aa0a8;
+  letter-spacing: .2px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 链接行：开源地址 / 检查更新 / 问题反馈 */
+.about-links { display: flex; flex-direction: column; gap: 2px; }
+.about-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  color: #3a3d42;
+  text-align: left;
+  cursor: default;
+  transition: background .12s ease, color .12s ease;
+}
+.about-link:hover { background: #f5f6f8; color: #1f2227; }
+.about-link__label { flex: 1 1 auto; }
+.about-link__sub { font-size: 12px; color: #9aa0a8; }
+.about-link__icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: #b6bbc2;
+}
+
+/* 版权脚注（定稿变体 A 保留） */
+.about-foot {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #f4f5f7;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #b6bbc2;
+  text-align: center;
+}
+
+/* ==========================  本轮改动追加（多语言）  ==========================
+   说明：仅在文件末尾追加规则；不改动上方任何既有规则与视觉令牌。
+   1) 设置面板的「语言」下拉：取值胶囊（与 .hotkey-pill 同风格）+ 应用风格小列表
+      （白底 / 圆角 8 / 柔和阴影 / 悬停浅灰，与抽屉右键自绘菜单同一套语言）；
+   2) 日文 / 韩文字体栈：按 <html lang> 调整优先级，避免共用汉字被中文字形渲染
+      （中文与英文沿用既有字体栈，不改动）。 */
+
+/* ---------- 1) 语言下拉 ---------- */
+.lang-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lang-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 88px;
+  padding: 3px 8px 3px 10px;
+  border: 1px solid #e6e8eb;
+  border-radius: 6px;
+  background: #f7f7f8;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  color: #2b2e33;
+  cursor: default;
+  transition: border-color .12s ease, background .12s ease, color .12s ease;
+}
+.lang-pill:hover { background: #f1f2f4; }
+.lang-pill__value {
+  flex: 1 1 auto;
+  text-align: left;
+  white-space: nowrap;
+}
+.lang-pill__caret {
+  display: block;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  color: #9aa0a8;
+}
+
+.lang-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  min-width: 100%;
+  padding: 4px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 12px 28px rgba(20, 24, 31, .18), 0 2px 6px rgba(20, 24, 31, .08);
+}
+.lang-menu[hidden] { display: none; }
+
+.lang-option {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  color: #3a3d42;
+  text-align: left;
+  white-space: nowrap;
+  cursor: default;
+  transition: background .1s ease, color .1s ease;
+}
+.lang-option:hover { background: #f0f1f3; color: #1f2227; }
+.lang-option.is-on {
+  color: #d77c14;
+  font-weight: 600;
+}
+
+/* ---------- 2) 日文 / 韩文字体栈 ---------- */
+html[lang="ja"] {
+  --font-ui: "Yu Gothic UI", "Meiryo", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-expr: "Yu Gothic UI", "Meiryo", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+html[lang="ko"] {
+  --font-ui: "Malgun Gothic", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-expr: "Malgun Gothic", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+}

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -27,10 +28,15 @@ namespace CalcPaper;
 ///   { "cmd": "getPaper" }
 ///   { "cmd": "deletePaper" }                              （把绑定文件送入回收站并解绑）
 ///   { "cmd": "unbindFile" }                               （仅解绑，不删除文件）
+///   { "cmd": "revealFile" }                               （用资源管理器打开绑定文件所在路径并定位该文件）
+///   { "cmd": "getAppInfo" }                               （读取应用信息：当前返回版本号，供「关于」卡片显示）
+///   { "cmd": "openExternal", "target": "repo|releases|issues" }
+///                                                        （用系统默认浏览器打开白名单外链，供「关于」卡片使用）
 ///   { "cmd": "getSettings" }
 ///   { "cmd": "setSettings", "angleMode": "deg|rad", "useGrouping": true|false, "startOnBoot": true|false,
 ///                           "globalHotkey": "Alt+C" | "双击 Alt" | "",
-///                           "menuOrder": ["^", "x2", ...] }
+///                           "menuOrder": ["^", "x2", ...],
+///                           "language": "zh-CN|en|ja|ko" }
 ///       （globalHotkey 为唯一取值，空串表示「未设置」；
 ///         menuOrder 为运算菜单的稳定 id 数组，缺省表示不改动）
 ///   { "cmd": "confirm",   "text": "..." }
@@ -41,7 +47,7 @@ namespace CalcPaper;
 ///   { "type": "paper",     "rows": [...], "path": "..."|null, "fromAuto": bool, "isNew": bool }
 ///   { "type": "settings",  "angleMode": "deg|rad", "useGrouping": bool, "startOnBoot": bool,
 ///                          "globalHotkey": "...", "hotkeyError"?: "...",
-///                          "menuOrder": ["^", ...] | null }（null = 无该字段，界面用默认顺序）
+///                          "menuOrder": ["^", ...] | null, "language": "zh-CN|en|ja|ko" }
 ///   { "type": "saved",     "ok": bool, "path"?: "...", "canceled"?: true, "error"?: "..." }
 ///   { "type": "opened",    "ok": bool, "path"?: "...", "paper"?: { rows: [...] },
 ///                          "canceled"?: true, "error"?: "..." }
@@ -53,6 +59,7 @@ namespace CalcPaper;
 ///   { "type": "windowState", "state": "hidden" | "minimized" | "restored" }
 ///   { "type": "pinned",     "value": true|false }          （窗口置顶状态；按钮视觉据此更新）
 ///   { "type": "flush" }                                   （请在落盘完成后回 {cmd:'flushed'}）
+///   { "type": "appInfo",   "version": "1.5.0" }            （应用版本号，供「关于」卡片显示）
 /// ──────────────────────────────────────────────────────────────
 /// </summary>
 internal sealed class Bridge
@@ -100,7 +107,7 @@ internal sealed class Bridge
         {
             // 解析失败兜底：记日志 + 回 error，宿主继续运行
             Logger.Error($"消息解析失败: {ex.Message} | 原文: {Truncate(json)}");
-            SendError("消息解析失败");
+            SendError(Strings.Get("err.parseFailed"));
             return;
         }
 
@@ -112,7 +119,7 @@ internal sealed class Bridge
                 cmdElement.ValueKind != JsonValueKind.String)
             {
                 Logger.Error($"消息缺少 cmd 字段 | 原文: {Truncate(json)}");
-                SendError("消息缺少 cmd 字段");
+                SendError(Strings.Get("err.missingCmd"));
                 return;
             }
 
@@ -172,6 +179,18 @@ internal sealed class Bridge
                         HandleUnbindFile(root);
                         break;
 
+                    case "revealFile":
+                        HandleRevealFile(root);
+                        break;
+
+                    case "getAppInfo":
+                        HandleGetAppInfo(root);
+                        break;
+
+                    case "openExternal":
+                        HandleOpenExternal(root);
+                        break;
+
                     case "getSettings":
                         HandleGetSettings(root);
                         break;
@@ -186,14 +205,14 @@ internal sealed class Bridge
 
                     default:
                         Logger.Error($"未知命令: {cmd}");
-                        SendError($"未知命令: {cmd}");
+                        SendError(Strings.Fmt("err.unknownCmd", cmd));
                         break;
                 }
             }
             catch (Exception ex)
             {
                 Logger.Error($"处理命令 [{cmd}] 失败: {ex}");
-                SendError($"命令处理失败: {ex.Message}");
+                SendError(Strings.Fmt("err.cmdFailed", ex.Message));
             }
         }
     }
@@ -223,7 +242,7 @@ internal sealed class Bridge
                 break;
             default:
                 Logger.Error($"未知的 window action: {action}");
-                SendError($"未知的 window action: {action}");
+                SendError(Strings.Fmt("err.badValue", "window action: " + action));
                 break;
         }
     }
@@ -258,11 +277,11 @@ internal sealed class Bridge
         string path;
         using (var dialog = new SaveFileDialog())
         {
-            dialog.Title = "另存稿纸";
-            dialog.Filter = "计算稿纸 (*.json)|*.json|所有文件 (*.*)|*.*";
+            dialog.Title = Strings.Get("dlg.saveTitle");
+            dialog.Filter = Strings.Get("dlg.paperFilter");
             dialog.DefaultExt = "json";
             dialog.AddExtension = true;
-            dialog.FileName = "计算稿纸.json";
+            dialog.FileName = Strings.Get("dlg.defaultFileName");
             dialog.OverwritePrompt = true;
 
             if (dialog.ShowDialog(_form) != DialogResult.OK)
@@ -294,8 +313,8 @@ internal sealed class Bridge
         string path;
         using (var dialog = new OpenFileDialog())
         {
-            dialog.Title = "加载稿纸";
-            dialog.Filter = "计算稿纸 (*.json)|*.json|所有文件 (*.*)|*.*";
+            dialog.Title = Strings.Get("dlg.openTitle");
+            dialog.Filter = Strings.Get("dlg.paperFilter");
             dialog.DefaultExt = "json";
             dialog.CheckFileExists = true;
 
@@ -435,7 +454,8 @@ internal sealed class Bridge
             startOnBoot,
             globalHotkey = settings.GlobalHotkey,
             hotkeyError = _form.HotkeyError,
-            menuOrder = ReadMenuOrder()
+            menuOrder = ReadMenuOrder(),
+            language = Strings.Language
         });
     }
 
@@ -453,12 +473,15 @@ internal sealed class Bridge
         // 本次是否改动了会影响热键注册的项（用于决定是否重新注册）
         bool inputChanged = false;
 
+        // 本次是否改动了界面语言（用于决定是否刷新窗口标题/托盘/跳转列表）
+        bool languageChanged = false;
+
         if (root.TryGetProperty("angleMode", out JsonElement angleElement))
         {
             if (angleElement.ValueKind != JsonValueKind.String)
             {
                 Logger.Error("setSettings 参数类型错误: angleMode");
-                SendError("参数类型错误: angleMode");
+                SendError(Strings.Fmt("err.badParamType", "angleMode"));
                 return;
             }
 
@@ -466,7 +489,7 @@ internal sealed class Bridge
             if (angle != "deg" && angle != "rad")
             {
                 Logger.Error($"setSettings 参数取值非法: angleMode={angle}");
-                SendError("参数取值非法: angleMode");
+                SendError(Strings.Fmt("err.badValue", "angleMode"));
                 return;
             }
 
@@ -479,7 +502,7 @@ internal sealed class Bridge
                 groupingElement.ValueKind != JsonValueKind.False)
             {
                 Logger.Error("setSettings 参数类型错误: useGrouping");
-                SendError("参数类型错误: useGrouping");
+                SendError(Strings.Fmt("err.badParamType", "useGrouping"));
                 return;
             }
 
@@ -493,7 +516,7 @@ internal sealed class Bridge
             if (hotkeyElement.ValueKind != JsonValueKind.String)
             {
                 Logger.Error("setSettings 参数类型错误: globalHotkey");
-                SendError("参数类型错误: globalHotkey");
+                SendError(Strings.Fmt("err.badParamType", "globalHotkey"));
                 return;
             }
 
@@ -509,7 +532,7 @@ internal sealed class Bridge
                 bootElement.ValueKind != JsonValueKind.False)
             {
                 Logger.Error("setSettings 参数类型错误: startOnBoot");
-                SendError("参数类型错误: startOnBoot");
+                SendError(Strings.Fmt("err.badParamType", "startOnBoot"));
                 return;
             }
 
@@ -524,20 +547,66 @@ internal sealed class Bridge
             if (menuOrder == null)
             {
                 Logger.Error("setSettings " + menuError);
-                SendError(menuError ?? "参数类型错误: menuOrder");
+                SendError(menuError ?? Strings.Fmt("err.badParamType", "menuOrder"));
                 return;
             }
+        }
+
+        // 界面语言：类型不对 / 取值非法直接拒绝；缺省表示不改动
+        if (root.TryGetProperty("language", out JsonElement langElement))
+        {
+            if (langElement.ValueKind != JsonValueKind.String)
+            {
+                Logger.Error("setSettings 参数类型错误: language");
+                SendError(Strings.Fmt("err.badParamType", "language"));
+                return;
+            }
+
+            string langRaw = langElement.GetString() ?? string.Empty;
+            string? lang = Strings.Normalize(langRaw);
+            if (lang == null)
+            {
+                Logger.Error($"setSettings 参数取值非法: language={langRaw}");
+                SendError(Strings.Fmt("err.badValue", "language"));
+                return;
+            }
+
+            settings.Language = lang;
+            languageChanged = true;
         }
 
         // 本次生效的顺序：请求里带则用请求值，否则沿用文件中已有的（避免被覆盖丢失）
         List<string>? effectiveOrder = menuOrder ?? ReadMenuOrder();
 
+        /* 语言在落盘前先应用，使本次回包里的 language 与宿主实际状态一致
+           （窗口标题 / 托盘 / 跳转列表的刷新放在落盘成功之后） */
+        if (languageChanged)
+        {
+            Strings.SetLanguage(settings.Language);
+        }
+
         string? error = SaveSettingsWithMenuOrder(settings, effectiveOrder);
         if (error != null)
         {
             Logger.Error("保存设置失败: " + error);
-            SendError("保存设置失败");
+            SendError(Strings.Get("err.saveSettingsFailed"));
             return;
+        }
+
+        // 界面语言：先落盘（settings.Language 已在上方写入），再应用——
+        // 刷新窗口标题 / 托盘菜单文案 / 跳转列表任务项（均由宿主自己绘制或提供文本）
+        if (languageChanged)
+        {
+            _form.ApplyLanguage();
+            _form.RefreshTrayText();
+
+            string? jumpError = ShellIntegration.SetupJumpList();
+            if (jumpError != null)
+            {
+                Logger.Error("跳转列表（语言切换后重建）: " + jumpError);
+            }
+
+            Logger.Info($"界面语言已切换: {Strings.Language}");
         }
 
         // 全局快捷键 / 双击键：先注销再按新设置注册
@@ -575,14 +644,15 @@ internal sealed class Bridge
             startOnBoot,
             globalHotkey = settings.GlobalHotkey,
             hotkeyError = _form.HotkeyError,
-            menuOrder = effectiveOrder
+            menuOrder = effectiveOrder,
+            language = Strings.Language
         });
 
         // 再单独回 error，避免静默失败
         if (bootError != null)
         {
             Logger.Error("开机自启动设置失败: " + bootError);
-            SendError("开机自启动设置失败：" + bootError);
+            SendError(Strings.Fmt("err.bootFailed", bootError));
         }
     }
 
@@ -593,7 +663,7 @@ internal sealed class Bridge
             textElement.ValueKind != JsonValueKind.String)
         {
             Logger.Error("copyToClipboard 参数缺失或类型错误: text");
-            Send(new { type = "copied", ok = false, error = "参数缺失或类型错误: text" });
+            Send(new { type = "copied", ok = false, error = Strings.Fmt("err.badParam", "text") });
             return;
         }
 
@@ -631,7 +701,7 @@ internal sealed class Bridge
             }
             catch (Exception second)
             {
-                return $"写入剪贴板失败：{second.Message}（首次失败：{first.Message}）";
+                return Strings.Fmt("err.clipboardFailed", second.Message, first.Message);
             }
         }
     }
@@ -643,7 +713,7 @@ internal sealed class Bridge
             textElement.ValueKind != JsonValueKind.String)
         {
             Logger.Error("confirm 参数缺失或类型错误: text");
-            SendError("参数缺失或类型错误: text");
+            SendError(Strings.Fmt("err.badParam", "text"));
             return;
         }
 
@@ -671,7 +741,7 @@ internal sealed class Bridge
         if (string.IsNullOrWhiteSpace(path))
         {
             Logger.Info("删除稿纸：当前无绑定文件（临时稿纸）");
-            Send(new { type = "deleted", ok = false, error = "当前是临时稿纸，没有可删除的文件" });
+            Send(new { type = "deleted", ok = false, error = Strings.Get("err.noBoundFile") });
             return;
         }
 
@@ -705,6 +775,103 @@ internal sealed class Bridge
         ClearLastFilePath();
         Logger.Info($"已解绑稿纸文件: {path ?? "(无)"}");
         Send(new { type = "unbound", ok = true });
+    }
+
+    /// <summary>
+    /// 用默认资源管理器打开当前绑定文件的所在路径并定位到该文件（前端文件名行右键触发）。
+    /// · 未绑定文件（临时稿纸）→ 无操作（前端本就不会发该命令，这里再兜底一次）；
+    /// · 文件已被删除 / 移动 → 静默无操作并记日志（不弹错误框，符合「文件不存在时静默」约定）；
+    /// · 打开失败（资源管理器异常等）→ 记日志并回 error，不静默。
+    /// </summary>
+    private void HandleRevealFile(JsonElement root)
+    {
+        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        string? path = settings.LastFilePath;
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Logger.Info("打开路径：当前无绑定文件（临时稿纸），忽略请求");
+            return;
+        }
+
+        if (!File.Exists(path))
+        {
+            Logger.Info($"打开路径：文件已不存在，静默忽略: {path}");
+            return;
+        }
+
+        string? error = ShellIntegration.RevealInExplorer(path);
+        if (error != null)
+        {
+            Logger.Error($"打开路径失败: {path} | {error}");
+            SendError(Strings.Fmt("err.openPathFailed", error));
+            return;
+        }
+
+        Logger.Info($"已在资源管理器中定位: {path}");
+    }
+
+    /// <summary>
+    /// 「关于」卡片：用系统默认浏览器打开一条白名单外链（开源地址 / 检查更新 / 问题反馈）。
+    /// target 为稳定枚举（repo / releases / issues），实际地址由 <see cref="ShellIntegration.OpenExternal"/>
+    /// 的白名单决定；未知 target 直接拒绝并回 error（**绝不打开页面传来的任意 URL**）。
+    /// </summary>
+    private void HandleOpenExternal(JsonElement root)
+    {
+        string target = GetString(root, "target");
+        if (string.IsNullOrEmpty(target))
+        {
+            Logger.Error("openExternal 参数缺失: target");
+            SendError(Strings.Fmt("err.badParam", "target"));
+            return;
+        }
+
+        string? error = ShellIntegration.OpenExternal(target);
+        if (error != null)
+        {
+            Logger.Error($"打开外部链接失败: {target} | {error}");
+            SendError(Strings.Fmt("err.openLinkFailed", error));
+            return;
+        }
+
+        Logger.Info($"已用默认浏览器打开外部链接: {target}");
+    }
+
+    /// <summary>
+    /// 回发应用信息（当前为版本号）供「关于」卡片显示。版本号在**运行时读取 exe 版本资源**，
+    /// 不硬编码，避免与 csproj 的 `Version` 漂移。
+    /// </summary>
+    private void HandleGetAppInfo(JsonElement root)
+    {
+        Send(new { type = "appInfo", version = ReadAppVersion() });
+    }
+
+    /// <summary>读取应用版本号：优先 ProductVersion（如 1.5.0），其次 FileVersion；失败回「未知」。</summary>
+    private static string ReadAppVersion()
+    {
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe))
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(exe);
+                if (!string.IsNullOrWhiteSpace(info.ProductVersion))
+                {
+                    return info.ProductVersion!;
+                }
+
+                if (!string.IsNullOrWhiteSpace(info.FileVersion))
+                {
+                    return info.FileVersion!;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("读取应用版本失败: " + ex.Message);
+        }
+
+        return Strings.Get("app.versionUnknown");
     }
 
     /// <summary>把 settings.lastFilePath 置 null 并保存设置（保留 menuOrder）。</summary>
@@ -748,7 +915,7 @@ internal sealed class Bridge
             rowsElement.ValueKind != JsonValueKind.Array)
         {
             Logger.Error("命令参数缺失或类型错误: paper.rows");
-            SendError("参数缺失或类型错误: paper.rows");
+            SendError(Strings.Fmt("err.badParam", "paper.rows"));
             return null;
         }
 
@@ -879,7 +1046,7 @@ internal sealed class Bridge
         }
         catch (Exception ex)
         {
-            return "写入 menuOrder 失败：" + ex.Message;
+            return Strings.Fmt("err.menuOrderFailed", ex.Message);
         }
     }
 
@@ -891,7 +1058,7 @@ internal sealed class Bridge
     {
         if (element.ValueKind != JsonValueKind.Array)
         {
-            error = "参数类型错误: menuOrder";
+            error = Strings.Fmt("err.badParamType", "menuOrder");
             return null;
         }
 
@@ -900,7 +1067,7 @@ internal sealed class Bridge
         {
             if (item.ValueKind != JsonValueKind.String)
             {
-                error = "参数类型错误: menuOrder";
+                error = Strings.Fmt("err.badParamType", "menuOrder");
                 return null;
             }
 

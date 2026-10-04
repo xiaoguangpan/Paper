@@ -30,6 +30,12 @@ internal static class Program
             e.SetObserved();
         };
 
+        // 界面语言：settings.json 有合法取值则用之，否则按系统显示语言推断
+        // （首次运行跟随系统；用户在设置面板显式选择后写盘、之后一直沿用）
+        // 必须尽早执行：后续的窗口标题、托盘菜单、跳转列表、错误弹窗都要取词。
+        Strings.SetLanguage(Strings.ResolveStartupLanguage(
+            PaperIo.LoadSettings(AppPaths.SettingsFile).Language));
+
         bool exitRequested = args.Any(a =>
             string.Equals(a, ShellIntegration.ExitArgument, StringComparison.OrdinalIgnoreCase));
 
@@ -57,6 +63,8 @@ internal static class Program
         }
 
         // 数据目录可用性检查（必须在创建 WebView2 之前）；不可写则明确提示并退出
+        // 说明：界面语言在此**之前**初始化（见上），使这条提示也能用对语言；
+        //       settings.json 的读取不依赖目录可写（只读文件即可）。
         if (!AppPaths.TryPrepareDataDir(out string? dataError))
         {
             if (autoStartRequested)
@@ -66,7 +74,7 @@ internal static class Program
                 return;
             }
 
-            MessageBox.Show(dataError, "计算稿纸", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(dataError, Strings.Get("app.name"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
 
@@ -136,10 +144,12 @@ internal static class Logger
 
 /// <summary>
 /// 无边框主窗口：承载 WebView2（Dock=Fill），负责
-/// · 窗口外观：本机为 Windows 10（build 19042）→ 「按可见盒偏移补偿的圆角 region r=8」
+/// · 窗口外观：Windows 10 → 「按可见盒偏移补偿的圆角 region r=8」
 ///   （当前实现下**无**系统阴影，用户已确认保持现状、不要阴影）；
 /// · 由消息桥触发的窗口控制（拖动、最小化、关闭=隐藏到托盘、边缘缩放）；
 /// · 托盘图标、全局快捷键（组合键或双击键）、Alt+F4 兜底；
+/// · 唤醒置前：把本线程输入队列临时附加到前台窗口线程后再置前，绕开 Windows 前台锁定
+///   （否则经双击键路径唤醒时会被拒绝置前、改为闪烁任务栏按钮，且压不过最大化窗口）；
 /// · 关闭语义：点 × / 系统菜单关闭（CloseReason.UserClosing）/ Alt+F4 = 隐藏到托盘（Hide，任务栏不留图标，程序继续运行）；
 ///   完全退出走「先落盘再退出」流程（托盘「完全退出」/ 跳转列表 --exit / 跨实例退出）。
 /// </summary>
@@ -147,7 +157,7 @@ internal sealed class MainForm : Form, IMessageFilter
 {
     // ---- 窗口风格 ----
     // 只补 WS_THICKFRAME（不加 WS_CAPTION，因此不会出现系统标题栏）。
-    // 实测（Win10 19042）：当前带圆角 region 的实现下**没有**系统阴影；该风格保留
+    // 实测（Win10）：当前带圆角 region 的实现下**没有**系统阴影；该风格保留
     // 以免改动已验收的窗口外观与边缘行为（详见 CreateParams 注释）。
     private const int WS_THICKFRAME = 0x00040000;
 
@@ -195,9 +205,14 @@ internal sealed class MainForm : Form, IMessageFilter
     private const int SW_RESTORE = 9;
 
     // SetWindowPos 标志
+    private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+
+    /// <summary>FlashWindowEx 标志：停止任务栏按钮闪烁（唤醒时清除因置前被拒而残留的闪烁）。</summary>
+    private const uint FLASHW_STOP = 0x00000000;
 
     // RedrawWindow 标志（同步重绘新暴露条带用）
     private const uint RDW_INVALIDATE = 0x0001;
@@ -266,13 +281,13 @@ internal sealed class MainForm : Form, IMessageFilter
         _startSilent = startSilent;
         _allowVisible = !startSilent;
 
-        Text = "计算稿纸";
+        Text = Strings.Get("app.name");
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
 
         // 目标：实际客户端区域 = 1000×700。
         //
-        // ⚠ 关键换算（实测复核，2026-09，2560×1440 @100%，Win10 build 19042）：本窗口是
+        // ⚠ 关键换算（Win10 实测复核）：本窗口是
         // FormBorderStyle.None + CreateParams 补 WS_THICKFRAME，实测
         // · 设置 ClientSize = 1040×880 时 → GetWindowRect = (760,280,1040×880)、左右内缩各 7px、
         //   实际客户端 = 1026×880（即 WinForms 把 ClientSize 直接当作**窗口矩形**尺寸设置，
@@ -628,7 +643,7 @@ internal sealed class MainForm : Form, IMessageFilter
     protected override void WndProc(ref Message m)
     {
         // Windows 10：仅去掉「顶部 + 底部」非客户区，左/右厚框保留。
-        // 实测（2026-09，2560x1440 @96DPI，build 19042）：
+        // 实测（Win10）：
         // · 顶部约 7px 是 DWM 不透明顶框，会让顶部圆角残留方形凸角 → 归零（原有行为）；
         // · 底部同样有约 7px 的**透明**非客户区，客户区因此止于窗口矩形下方 7px 处，
         //   页面无法延伸到窗口下缘，导致「下边线」缺失（详见报告 B 节剖面）。
@@ -754,6 +769,31 @@ internal sealed class MainForm : Form, IMessageFilter
     // ======================================================================
     // 窗口控制
     // ======================================================================
+
+    /// <summary>
+    /// 应用界面语言（切换语言时由 Bridge 调用）：更新窗口标题等宿主侧文案。
+    /// 托盘菜单与跳转列表由 Bridge 另行刷新（分别经 TrayMenu.RefreshText 与 SetupJumpList）。
+    /// </summary>
+    public void ApplyLanguage()
+    {
+        try
+        {
+            if (!IsDisposed)
+            {
+                Text = Strings.Get("app.name");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("应用界面语言失败: " + ex.Message);
+        }
+    }
+
+    /// <summary>应用当前语言后，同步刷新托盘菜单文案（切换语言时由 Bridge 调用）。</summary>
+    public void RefreshTrayText()
+    {
+        _tray?.RefreshText();
+    }
 
     /// <summary>向页面推送消息（JSON 字符串）。</summary>
     public void PostToJs(string json)
@@ -883,8 +923,56 @@ internal sealed class MainForm : Form, IMessageFilter
 
             Show();
             _ = ShowWindow(Handle, SW_RESTORE);
-            _ = SetForegroundWindow(Handle);
-            Activate();
+
+            // ── 前台锁定绕行（修复：双击键唤醒时任务栏图标闪烁 / 压不过最大化窗口）────────
+            // 系统只允许满足特定条件的进程抢占前台；否则**拒绝置前并改为闪烁任务栏按钮**
+            // （SetForegroundWindow 官方文档原文：An application cannot force a window to the
+            //  foreground while the user is working with another window. Instead, Windows flashes
+            //  the taskbar button of the window to notify the user）。
+            // 组合键走 RegisterHotKey，按键被判给本进程（满足「调用进程收到最后一次输入事件」），
+            // 故置前始终成功；而双击键走 WH_KEYBOARD_LL 钩子（只监听不拦截），按键仍归前台窗口，
+            // 本进程不满足条件 → 被前台锁拦下 → 闪烁（能否成功还取决于前台锁定超时是否过期，
+            // 故表现为「有时正常、有时闪烁」）。
+            // 绕行办法：把本线程的输入队列临时附加到当前前台窗口所在线程，置前后再解除。
+            IntPtr foreground = GetForegroundWindow();
+            uint foregroundThread = foreground != IntPtr.Zero
+                ? GetWindowThreadProcessId(foreground, out _)
+                : 0;
+            uint currentThread = GetCurrentThreadId();
+            bool attached = false;
+            if (foregroundThread != 0 && foregroundThread != currentThread)
+            {
+                attached = AttachThreadInput(currentThread, foregroundThread, true);
+            }
+
+            try
+            {
+                _ = SetWindowPos(
+                    Handle, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                _ = SetForegroundWindow(Handle);
+                _ = BringWindowToTop(Handle);
+                Activate();
+            }
+            finally
+            {
+                if (attached)
+                {
+                    _ = AttachThreadInput(currentThread, foregroundThread, false);
+                }
+            }
+
+            // 清除此前因置前被拒而残留的任务栏闪烁（FLASHW_STOP）
+            var flash = new FLASHWINFO
+            {
+                cbSize = (uint)Marshal.SizeOf<FLASHWINFO>(),
+                hwnd = Handle,
+                dwFlags = FLASHW_STOP,
+                uCount = 0,
+                dwTimeout = 0
+            };
+            _ = FlashWindowEx(ref flash);
+
             CorrectRestoredSize(hasPlacement, placement);
 
             // 从隐藏/最小化恢复后重新应用圆角（DWM 可能已重置窗口区域）
@@ -1066,7 +1154,7 @@ internal sealed class MainForm : Form, IMessageFilter
             else
             {
                 _doubleAlt.SetDoubleKey(false, null);
-                HotkeyError = $"无法识别的双击键：{spec}";
+                HotkeyError = Strings.Fmt("err.badDoubleKey", spec);
                 Logger.Error("全局快捷键: " + HotkeyError);
             }
 
@@ -1297,6 +1385,7 @@ internal sealed class MainForm : Form, IMessageFilter
             core.Settings.AreDefaultContextMenusEnabled = true;   // 保留复制/粘贴
 
             // 用虚拟主机映射加载本地页面，避免 file:// 带来的安全限制
+            // ?lang=xx 让页面首帧就用对语言渲染（宿主已在此前确定语言：settings.json 或系统）
             string wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
             core.SetVirtualHostNameToFolderMapping(
                 "calcpaper.local", wwwroot, CoreWebView2HostResourceAccessKind.Allow);
@@ -1304,7 +1393,7 @@ internal sealed class MainForm : Form, IMessageFilter
             _bridge = new Bridge(this);
             core.WebMessageReceived += _bridge.OnWebMessageReceived;
 
-            core.Navigate("https://calcpaper.local/index.html");
+            core.Navigate("https://calcpaper.local/index.html?lang=" + Strings.Language);
             Logger.Info($"[启动计时] WebView2 初始化完成（已发起导航）t+{Program.StartupWatch.ElapsedMilliseconds}ms");
         }
         catch (Exception ex)
@@ -1315,8 +1404,8 @@ internal sealed class MainForm : Form, IMessageFilter
             AbortPoster();
 
             MessageBox.Show(
-                "WebView2 初始化失败：\n" + ex.Message + "\n\n请确认已安装 Microsoft Edge WebView2 运行时。",
-                "计算稿纸", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Strings.Fmt("msg.webview2", ex.Message),
+                Strings.Get("app.name"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -1365,7 +1454,7 @@ internal sealed class MainForm : Form, IMessageFilter
 
     /// <summary>
     /// 应用窗口外观（在创建句柄 / 尺寸变化 / 从隐藏或最小化恢复时调用）：
-    /// · Windows 11（build ≥ 22000）→ 交给 DWM 原生圆角（本机为 Win10，该分支未实测）；
+    /// · Windows 11（build ≥ 22000）→ 交给 DWM 原生圆角（Win11 分支未实测）；
     /// · Windows 10 → 按「可见盒」偏移补偿的圆角 region r=8（见 <see cref="ApplyRoundedRegion"/>）。
     ///   实测：当前带圆角 region 的实现下**没有** DWM 系统阴影（跳过 region 时阴影立刻出现、
     ///   加回则四面差分为 0），用户已确认保持现状、不要阴影。
@@ -1384,7 +1473,7 @@ internal sealed class MainForm : Form, IMessageFilter
             {
                 int preference = DWMWCP_ROUND;
                 _ = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
-                LogAppearance("Win11: DWM 圆角（本机为 Win10，该分支未实测）");
+                LogAppearance("Win11: DWM 圆角（Win11 分支未实测）");
                 return;
             }
 
@@ -1504,6 +1593,25 @@ internal sealed class MainForm : Form, IMessageFilter
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
+    /// <summary>取指定窗口所属线程 / 进程 id（前台锁定绕行：附加到前台窗口所在线程）。</summary>
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    /// <summary>附加 / 解除附加本线程与目标线程的输入队列（前台锁定绕行的关键一步）。</summary>
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    /// <summary>把窗口置到 Z 序顶端（配合 SetForegroundWindow 稳定置前）。</summary>
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    /// <summary>闪烁 / 停止闪烁任务栏按钮（FLASHW_STOP 用于清除残留闪烁）。</summary>
+    [DllImport("user32.dll")]
+    private static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
@@ -1585,5 +1693,16 @@ internal sealed class MainForm : Form, IMessageFilter
         public POINT ptMinPosition;
         public POINT ptMaxPosition;
         public RECT rcNormalPosition;
+    }
+
+    /// <summary>FlashWindowEx 的入参（唤醒时用 FLASHW_STOP 清除残留的任务栏闪烁）。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FLASHWINFO
+    {
+        public uint cbSize;
+        public IntPtr hwnd;
+        public uint dwFlags;
+        public uint uCount;
+        public uint dwTimeout;
     }
 }
