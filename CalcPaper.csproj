@@ -32,14 +32,36 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
 
+  <!-- 不复制 NuGet 包自带的 XML 文档（WebView2 的 *.xml）：单 exe 发布时目录里只剩 CalcPaper.exe -->
+  <PropertyGroup>
+    <AllowedReferenceRelatedFileExtensions>.pdb</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+
   <ItemGroup>
-    <!-- wwwroot 下的静态资源随程序集一起复制到输出目录（index.html / style.css / calc-engine.js / bridge.js / tests.html） -->
-    <None Update="wwwroot\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- wwwroot 下的静态资源（index.html / style.css / calc-engine.js / bridge.js / history.js / tests.html ...）：
+         · 普通构建：随程序集复制到输出目录，开发与目录版直接读；
+         · 单文件发布（PublishSingleFile=true）：不再输出旁置目录，改由嵌入资源提供（见下一组）。 -->
+    <None Update="wwwroot\**\*" CopyToOutputDirectory="PreserveNewest" Condition="'$(PublishSingleFile)' != 'true'" />
     <!-- 图标回退路径（ExtractAssociatedIcon 失败时读 <程序目录>\assets\app.ico） -->
-    <None Update="assets\app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="assets\app.ico" CopyToOutputDirectory="PreserveNewest" Condition="'$(PublishSingleFile)' != 'true'" />
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 页面资源作为嵌入资源打进程序集：单文件 exe 无旁置文件，
+         运行时由 AppPaths.ResolveWebRoot 释放到 data\web\ 后交给 WebView2 虚拟主机映射。
+         LogicalName 统一以 web/ 开头，运行时按前缀枚举（见 AppPaths.EmbeddedWebPrefix）。 -->
+    <EmbeddedResource Include="wwwroot\**\*" LogicalName="web/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 独立探针项目（tests\HistoryProbe）有自己的 obj/bin 与入口，不能被主项目的通配编译吞进来 -->
+    <Compile Remove="tests\**" />
+    <None Remove="tests\**" />
+    <Content Remove="tests\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4191.47" />
   </ItemGroup>
 

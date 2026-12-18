@@ -46,8 +46,49 @@
   var subscribers = [];    /* onRowsChanged 订阅者 */
   var initialized = false; /* 是否已完成初始化 */
 
-  /* 应用级设置：初始为角度制 + 千分位开启 */
-  var settings = { angleMode: 'deg', useGrouping: true };
+  /* 应用级设置：初始为角度制 + 千分位开启 + 不限制小数位 + 四舍五入 + 默认字体/字号 */
+  var settings = {
+    angleMode: 'deg',
+    useGrouping: true,
+    decimals: -1,
+    roundMode: 'round',
+    fontFamily: '',
+    fontSize: 'md'
+  };
+
+  /* 字号档位换算（sm/md/lg/xl）→ 缩放倍数 */
+  var FONT_SCALES = { sm: 0.88, md: 1, lg: 1.15, xl: 1.3 };
+
+  /* 把字体/字号设置写进 CSS 变量：只作用于稿纸的算式与结果；
+     右侧稿纸列表字号保持默认（不跟随缩放） */
+  function applyAppearance() {
+    var docEl = doc ? doc.documentElement : null;
+    if (!docEl || !docEl.style || !docEl.style.setProperty) return;
+
+    var scale = FONT_SCALES[settings.fontSize] || 1;
+    docEl.style.setProperty('--size-expr', (22 * scale).toFixed(1) + 'px');
+    docEl.style.setProperty('--size-result', (28 * scale).toFixed(1) + 'px');
+
+    if (settings.fontFamily) {
+      docEl.style.setProperty('--font-expr',
+        '"' + settings.fontFamily + '", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif');
+    } else if (docEl.style.removeProperty) {
+      docEl.style.removeProperty('--font-expr');
+    }
+  }
+
+  /* 稿纸锁定：锁定后所有输入框只读、不能加/改备注、不能插入符号 */
+  var locked = false;
+
+  function applyLockToDom() {
+    if (paperEl) {
+      if (locked) paperEl.classList.add('paper--locked');
+      else paperEl.classList.remove('paper--locked');
+    }
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].input) rows[i].input.readOnly = locked;
+    }
+  }
 
   /* ======================================================================
      二、小工具（ES3 兼容，避免 ES5 内置方法）
@@ -113,17 +154,31 @@
      ====================================================================== */
 
   /* 当前行算式是否"可带入下一行"：
-     有效表达式 → 返回不带千分位的数值文本；空表达式或错误 → 返回 null */
+     有效表达式 → 返回不带千分位的数值文本（与上一行显示的结果值一致：
+     同样按设置的小数位数与舍入方式处理，上一行四舍五入/保留几位，
+     带入下一行的数值就是同一个结果值）；空表达式或错误 → 返回 null */
   function nextInputFromExpr(expr, options) {
     var angleMode = (options && options.angleMode) ? options.angleMode : settings.angleMode;
+    var decimals = (options && typeof options.decimals === 'number') ? options.decimals : settings.decimals;
+    var roundMode = (options && options.roundMode) ? options.roundMode : settings.roundMode;
     var evaluated = root.CalcEngine.evaluate(expr, { angleMode: angleMode });
     if (!evaluated.ok) return null;
-    return root.CalcEngine.formatNumber(evaluated.value, { useGrouping: false, angleMode: angleMode });
+    return root.CalcEngine.formatNumber(evaluated.value, {
+      useGrouping: false,
+      angleMode: angleMode,
+      decimals: decimals,
+      roundMode: roundMode
+    });
   }
 
   /* 供结果区显示的展示信息（带 "=" 之外的一切由结果节点承担） */
   function formatForRow(expr) {
-    return root.CalcEngine.formatResult(expr, { angleMode: settings.angleMode, useGrouping: settings.useGrouping });
+    return root.CalcEngine.formatResult(expr, {
+      angleMode: settings.angleMode,
+      useGrouping: settings.useGrouping,
+      decimals: settings.decimals,
+      roundMode: settings.roundMode
+    });
   }
 
   /* 双击结果区：复制"纯数值"（去掉千分位与 "="）。
@@ -345,6 +400,7 @@
     input.rows = 1;
     input.spellcheck = false;
     input.value = row.expr;
+    input.readOnly = locked;
 
     var result = doc.createElement('div');
     result.className = 'row__result';
@@ -600,6 +656,7 @@
      caretBack 为「光标距插入文本末尾回退的字符数」：函数类传 1，落在括号内。
      ====================================================================== */
   function insertAtCaret(text, caretBack) {
+    if (locked) return false;
     var str = (text === null || text === undefined) ? '' : String(text);
     var back = (typeof caretBack === 'number' && caretBack > 0) ? caretBack : 0;
 
@@ -671,6 +728,7 @@
   }
 
   function onKeyDown(row, event) {
+    if (locked) return;
     var key = event.key;
     if (key === 'Enter') { handleEnter(row, event); return; }
     if (key === 'ArrowUp') { event.preventDefault(); moveFocus(row, -1); return; }
@@ -725,6 +783,7 @@
 
   /* 把备注入口原地替换为输入框；selectAll 为真时全选（点击胶囊再编辑） */
   function startNoteEdit(row, selectAll) {
+    if (locked) return;
     if (row.editingNote) return;
     row.editingNote = true;
     row.noteBeforeEdit = row.note;
@@ -888,11 +947,74 @@
       if (next) {
         if (next.angleMode === 'deg' || next.angleMode === 'rad') settings.angleMode = next.angleMode;
         if (next.useGrouping === true || next.useGrouping === false) settings.useGrouping = next.useGrouping;
+        if (typeof next.decimals === 'number') settings.decimals = next.decimals;
+        if (next.roundMode === 'round' || next.roundMode === 'ceil' || next.roundMode === 'floor') {
+          settings.roundMode = next.roundMode;
+        }
+        if (typeof next.fontFamily === 'string') settings.fontFamily = next.fontFamily;
+        if (next.fontSize === 'sm' || next.fontSize === 'md' || next.fontSize === 'lg' || next.fontSize === 'xl') {
+          settings.fontSize = next.fontSize;
+        }
       }
+      applyAppearance();
       recalcAll();
+      scheduleReflow();
     },
 
     focusLastRow: focusLastRow,
+
+    /* 检索命中定位：给包含命中文本的稿纸行加浅橙高亮并滚动到可见区 */
+    highlightMatch: function (text) {
+      var needle = String(text === null || text === undefined ? '' : text);
+      if (!needle) return;
+      var lower = needle.toLowerCase();
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var expr = r.input ? r.input.value : (r.expr || '');
+        var note = r.note || '';
+        if (expr.toLowerCase().indexOf(lower) < 0 && note.toLowerCase().indexOf(lower) < 0) continue;
+
+        if (r.el) {
+          r.el.classList.add('row--hit');
+          try { r.el.scrollIntoView({ block: 'center' }); } catch (e) { /* 忽略 */ }
+          setTimeout(function (el) {
+            return function () { if (el) el.classList.remove('row--hit'); };
+          }(r.el), 4000);
+        }
+        if (r.input) {
+          try { r.input.focus(); } catch (e) { /* 忽略 */ }
+        }
+        return;
+      }
+    },
+
+    /* 锁定 / 解锁稿纸：锁定后所有算式只读、备注不可编辑、符号不可插入 */
+    setLocked: function (value) {
+      locked = !!value;
+      applyLockToDom();
+    },
+
+    isLocked: function () { return locked; },
+
+    /* 供「复制为图片」使用的渲染模型（跳过空白行）：
+       [{ expr, note, ok, text }]，text 为带千分位的结果文本 */
+    getRenderModel: function () {
+      var out = [];
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var expr = r.input ? r.input.value : r.expr;
+        var note = r.note || '';
+        if (trim(expr) === '' && trim(note) === '') continue;
+        var res = formatForRow(expr);
+        out.push({
+          expr: expr,
+          note: note,
+          ok: !!(res && res.ok),
+          text: (res && res.ok) ? (res.text || '') : ''
+        });
+      }
+      return out;
+    },
 
     /* 抽屉开合等引起稿纸宽度变化时的重排入口：与窗口 resize 用的是同一套
        「下一帧重算全部行高」逻辑（长算式换行数随可用宽度变化必须重算）。 */

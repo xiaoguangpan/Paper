@@ -551,15 +551,50 @@
     return sign + out;
   }
 
+  /* 按设置的小数位数与舍入方式处理数值；decimals < 0 表示不处理。
+     round：四舍五入（远离零方向）；ceil：向上取整；floor：向下取整。
+     加极小容差避免 2.675 → 2.67 这类二进制浮点误差。 */
+  function applyRounding(v, decimals, roundMode) {
+    var f = Math.pow(10, decimals);
+    var scaled = v * f;
+    var eps = 1e-9 * Math.max(1, Math.abs(scaled));
+    var r;
+    if (roundMode === 'ceil') {
+      r = Math.ceil(scaled - eps);
+    } else if (roundMode === 'floor') {
+      r = Math.floor(scaled + eps);
+    } else {
+      r = (scaled >= 0) ? Math.round(scaled + eps) : -Math.round(-scaled + eps);
+    }
+    return r / f;
+  }
+
   function formatNumber(value, options) {
     options = options || {};
     var useGrouping = (options.useGrouping !== false);    // 默认开启
+    var decimals = (typeof options.decimals === 'number') ? options.decimals : -1;
+    var roundMode = options.roundMode || 'round';
 
     var v = (typeof value === 'number') ? value : Number(value);
     if (!isFinite(v)) return String(v);                  // 非有限值：正常流程不会走到这里
 
     v = tidy(v);                                         // 浮点容差归整
     v = (v === 0) ? 0 : v;                               // -0 显示为 0
+
+    /* 设置里指定了保留小数位数：先按舍入方式取整，再补足固定位数（0 位即整数） */
+    if (decimals >= 0) {
+      var rounded = applyRounding(v, decimals, roundMode);
+      if (rounded === 0) rounded = 0;
+      var absR = Math.abs(rounded);
+      if (absR >= SCI_HIGH || (absR > 0 && absR < SCI_LOW)) {
+        return toSciString(rounded);
+      }
+      var fixed = rounded.toFixed(Math.min(decimals, 6));
+      var dotF = fixed.indexOf('.');
+      var intF = (dotF < 0) ? fixed : fixed.substring(0, dotF);
+      var fracF = (dotF < 0) ? '' : fixed.substring(dotF);
+      return (useGrouping ? groupInteger(intF) : intF) + fracF;
+    }
 
     var abs = Math.abs(v);
     if (abs >= SCI_HIGH || (abs > 0 && abs < SCI_LOW)) {

@@ -30,11 +30,10 @@ internal static class Program
             e.SetObserved();
         };
 
-        // 界面语言：settings.json 有合法取值则用之，否则按系统显示语言推断
-        // （首次运行跟随系统；用户在设置面板显式选择后写盘、之后一直沿用）
-        // 必须尽早执行：后续的窗口标题、托盘菜单、跳转列表、错误弹窗都要取词。
-        Strings.SetLanguage(Strings.ResolveStartupLanguage(
-            PaperIo.LoadSettings(AppPaths.SettingsFile).Language));
+        // 界面语言：存储（数据库）里有合法取值则用之，否则按系统显示语言推断
+        // （首次运行跟随系统；用户在设置面板显式选择后写库、之后一直沿用）
+        // 必须尽早设置：后续的窗口标题、托盘菜单、跳转列表、错误弹窗都要取词。
+        // 注意：设置现在存在 SQLite 里，所以先准备存储再取语言（见下）。
 
         bool exitRequested = args.Any(a =>
             string.Equals(a, ShellIntegration.ExitArgument, StringComparison.OrdinalIgnoreCase));
@@ -62,27 +61,34 @@ internal static class Program
             return;
         }
 
-        // 数据目录可用性检查（必须在创建 WebView2 之前）；不可写则明确提示并退出
-        // 说明：界面语言在此**之前**初始化（见上），使这条提示也能用对语言；
-        //       settings.json 的读取不依赖目录可写（只读文件即可）。
-        if (!AppPaths.TryPrepareDataDir(out string? dataError))
+        // 存储准备（必须在创建 WebView2 之前）：打开/创建 SQLite 数据库（CalcPaper.db），
+        // 并把旧版 data\ 或 %APPDATA%\CalculationPad 的 JSON 数据迁入；
+        // 失败时按系统语言提示并退出（此处的弹窗尚未读取用户设置的语言）。
+        bool storageReady = AppPaths.TryPrepareStorage(out string? dataError);
+
+        Strings.SetLanguage(Strings.ResolveStartupLanguage(
+            storageReady ? PaperIo.LoadSettings().Language : null));
+
+        if (!storageReady)
         {
             if (autoStartRequested)
             {
                 // 静默启动：不弹窗打扰，仅记录日志后退出
-                Logger.Error("开机静默启动失败（数据目录不可用）: " + dataError);
+                Logger.Error("开机静默启动失败（存储不可用）: " + dataError);
                 return;
             }
 
-            MessageBox.Show(dataError, Strings.Get("app.name"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(
+                dataError ?? Strings.Get("app.name"),
+                Strings.Get("app.name"),
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
             return;
         }
 
         Logger.Info($"程序启动（t+{StartupWatch.ElapsedMilliseconds}ms）");
-        Logger.Info($"数据目录: {AppPaths.DataDir}");
-
-        // 一次性旧数据迁移（旧 %APPDATA%\CalculationPad 保留不删）
-        AppPaths.MigrateLegacyDataIfNeeded();
+        Logger.Info($"数据库: {Storage.DbPath}");
+        Logger.Info($"缓存目录: {AppPaths.CacheDir}");
 
         // 任务栏跳转列表任务项（右键「完全退出」--exit）：推迟到主窗口显示后再注册
         // （见 MainForm.CompleteStartup），避免启动动画期间出现半成品状态。
@@ -132,6 +138,13 @@ internal static class Logger
             string line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  [{level}] {message}";
             lock (Gate)
             {
+                // 缓存目录可能在启动早期尚未创建（最早的日志来自存储初始化）
+                string? dir = Path.GetDirectoryName(AppPaths.LogFile);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
                 File.AppendAllText(AppPaths.LogFile, line + Environment.NewLine, Encoding.UTF8);
             }
         }
@@ -236,6 +249,7 @@ internal sealed class MainForm : Form, IMessageFilter
 
     private Bridge? _bridge;
     private TrayMenu? _tray;
+    private Panel? _loadingMask;
     private SplashWindow? _splash;
     private bool _startupComplete;
     private bool _pageReadyReceived;
@@ -295,8 +309,13 @@ internal sealed class MainForm : Form, IMessageFilter
         // · 于是：实际客户端宽 = 窗口矩形宽 − 14，实际客户端高 = 窗口矩形高。
         // 反推目标「实际客户端 = 1000×700」：窗口矩形宽 = 1000 + 14 = 1014 → 设置 ClientSize = 1014×700
         // （实测客户端 1000×700、窗口矩形 1014×700；详见报告「窗口尺寸推导与实测」）。
-        ClientSize = new Size(1014, 700);
-        MinimumSize = new Size(720, 560);
+        // 紧凑版默认窗口（对齐参考设计的 800×600 观感）：960×640；
+        // 历史面板默认收起，展开时占右侧 200px。屏幕工作区不足时按比例收敛。
+        Rectangle workArea = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+        int windowWidth = Math.Min(960, Math.Max(820, workArea.Width - 80));
+        int windowHeight = Math.Min(640, Math.Max(520, workArea.Height - 80));
+        ClientSize = new Size(windowWidth, windowHeight);
+        MinimumSize = new Size(780, 500);
         BackColor = Color.White;
         Icon = LoadAppIcon();   // 必须显式设置，否则 WinForms 使用默认图标
 
@@ -315,14 +334,22 @@ internal sealed class MainForm : Form, IMessageFilter
         _webView.DefaultBackgroundColor = Color.FromArgb(0xFF, 0xFF, 0xFF);
         Controls.Add(_webView);
 
+        // WebView2 在 EnsureCoreWebView2Async / 首帧导航期间会先露出黑色渲染面（本机的启动计时约 2.5s）。
+        // 用纯白静态遮罩盖住它，页面就绪后再显示 WebView；这不是动画，只是消除黑框闪烁。
+        _webView.Visible = false;
+        _loadingMask = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.White
+        };
+        Controls.Add(_loadingMask);
+        _loadingMask.BringToFront();
+
         // Alt+F4 兜底：WebView2 持有键盘焦点时 Chromium 会消费该键，窗体收不到 FormClosing，
         // 这里在消息派发前拦截（退出时在 Dispose 中移除）。
         Application.AddMessageFilter(this);
 
-        // 启动海报（需求 6）：主窗口**立即显示**（与更早行为一致），海报是一个与主窗口
-        // 同尺寸同位置、作为主窗口 owned window 的窗口，铺满整个窗口（含标题栏与底部按钮栏），
-        // 在其上播放「四则符号弹跳/旋转/拼合」动画；页面就绪且动画播完后 200ms 淡出关闭。
-        // 创建见 OnShown → StartPoster。
+        // 启动动画已关闭：主窗口立即显示，不再创建启动海报。
 
         // 强制创建主窗口句柄：OnHandleCreated 会执行外观 / 输入初始化，
         // 并由它把 WebView2 初始化排入消息队列。
@@ -338,13 +365,7 @@ internal sealed class MainForm : Form, IMessageFilter
         base.OnShown(e);
         Logger.Info($"[启动计时] 主窗口已显示 t+{Program.StartupWatch.ElapsedMilliseconds}ms");
 
-        // 静默启动（--autostart）后首次被唤醒时不播启动动画：唤醒应当即时呈现界面；
-        // 手动双击启动（_startSilent=false）仍照常播放。
-        if (!_startSilent)
-        {
-            StartPoster();
-        }
-
+        // 启动动画已关闭：任何启动方式都直接呈现主窗口，不做海报/淡出。
         CompleteStartup();
     }
 
@@ -482,7 +503,7 @@ internal sealed class MainForm : Form, IMessageFilter
         base.OnHandleCreated(e);
         Logger.Info($"[启动计时] 窗口句柄创建 t+{Program.StartupWatch.ElapsedMilliseconds}ms");
         ApplyWindowAppearance();
-        ApplyInputSettings(PaperIo.LoadSettings(AppPaths.SettingsFile));
+        ApplyInputSettings(PaperIo.LoadSettings());
 
         // WebView2 初始化排入消息队列，等 Application.Run 的消息泵启动后立即执行
         // （不依赖 Load：即使窗口尚未完成首帧，也能尽早开始加载）。
@@ -524,6 +545,29 @@ internal sealed class MainForm : Form, IMessageFilter
     {
         _pageReadyReceived = true;
         Logger.Info($"[启动计时] 页面已就绪 t+{Program.StartupWatch.ElapsedMilliseconds}ms");
+
+        // 页面已绘制完成，撤掉白底遮罩并显示 WebView2；用 BeginInvoke 保证在 UI 线程一次性切换，
+        // 避免黑底与页面内容在同一帧交替出现。
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed) return;
+                _webView.Visible = true;
+                if (_loadingMask != null)
+                {
+                    _loadingMask.Visible = false;
+                    Controls.Remove(_loadingMask);
+                    _loadingMask.Dispose();
+                    _loadingMask = null;
+                }
+            }));
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("撤掉启动遮罩失败: " + ex.Message);
+        }
+
         _splash?.NotifyPageReady();
     }
 
@@ -642,7 +686,7 @@ internal sealed class MainForm : Form, IMessageFilter
 
     protected override void WndProc(ref Message m)
     {
-        // Windows 10：仅去掉「顶部 + 底部」非客户区，左/右厚框保留。
+        // 去掉「顶部 + 底部」非客户区，左/右厚框保留（Win10 与 Win11 都适用）。
         // 实测（Win10）：
         // · 顶部约 7px 是 DWM 不透明顶框，会让顶部圆角残留方形凸角 → 归零（原有行为）；
         // · 底部同样有约 7px 的**透明**非客户区，客户区因此止于窗口矩形下方 7px 处，
@@ -650,7 +694,12 @@ internal sealed class MainForm : Form, IMessageFilter
         //   把底部也归零后，客户区/圆角 region 都延伸到窗口底边，页面可自绘下缘 1px 描边。
         // 四边外的像素剖面在改动前后逐字节相同；隐藏/显示差分测得的系统阴影均为 0
         // （即当前带圆角 region 的实现下无系统阴影，用户已确认保持现状）。
-        if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero && !IsWin11)
+        //
+        // Win11 同样需要归零：FormBorderStyle.None + WS_THICKFRAME 下系统默认会留出
+        // 顶部约 8px 的隐形非客户区（调整边），客户区从它下方开始 → 页面上方出现一条
+        // 空白带、标题栏不贴顶。Win11 的圆角由 DWM 原生裁剪（DwmSetWindowAttribute），
+        // 不依赖客户区边界，因此归零后圆角与阴影不受影响。
+        if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
         {
             NCCALCSIZE_PARAMS p = Marshal.PtrToStructure<NCCALCSIZE_PARAMS>(m.LParam);
             RECT win = p.rc0;
@@ -704,11 +753,21 @@ internal sealed class MainForm : Form, IMessageFilter
             return;
         }
 
-        // 全局快捷键
+        // 全局快捷键：窗口已在前台 → 收起（隐藏到托盘）；否则唤起并置前。
+        // 这样热键就是「一键开、一键收」，无需再去找关闭按钮。
         if (m.Msg == WM_HOTKEY)
         {
-            Logger.Info("全局快捷键触发，唤醒窗口");
-            RestoreWindow();
+            if (IsForegroundOwner())
+            {
+                Logger.Info("全局快捷键触发：窗口已在前台，隐藏到托盘");
+                HideWindow();
+            }
+            else
+            {
+                Logger.Info("全局快捷键触发，唤醒窗口");
+                RestoreWindow();
+            }
+
             return;
         }
 
@@ -983,6 +1042,31 @@ internal sealed class MainForm : Form, IMessageFilter
         {
             Logger.Error("唤醒窗口失败: " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 当前前台窗口是否属于本程序（含 WebView2 的渲染子窗口）。
+    ///
+    /// 用途：全局热键由 RegisterHotKey 注册，按键被系统截获后前台窗口不会改变，
+    /// 因此「按热键时窗口是否已在我面前」可以直接按前台窗口判断 ——
+    /// 是则收起，否则唤起，实现「一键开、一键收」。
+    /// WebView2 的输入焦点落在 Chrome_WidgetWin_1 上（本进程之外的渲染窗口），
+    /// 故必须用 GetAncestor(GA_ROOT) 归一化到顶层窗口再比较。
+    /// </summary>
+    private bool IsForegroundOwner()
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized)
+        {
+            return false;
+        }
+
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        return GetAncestor(foreground, GA_ROOT) == Handle;
     }
 
     /// <summary>
@@ -1386,7 +1470,13 @@ internal sealed class MainForm : Form, IMessageFilter
 
             // 用虚拟主机映射加载本地页面，避免 file:// 带来的安全限制
             // ?lang=xx 让页面首帧就用对语言渲染（宿主已在此前确定语言：settings.json 或系统）
-            string wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+            // 单文件 exe 没有旁置 wwwroot → ResolveWebRoot 会把内嵌页面释放到 data\web\ 再返回
+            string? wwwroot = AppPaths.ResolveWebRoot();
+            if (wwwroot == null)
+            {
+                throw new InvalidOperationException("页面资源不可用（缺少 wwwroot 目录，且内嵌页面释放失败）");
+            }
+
             core.SetVirtualHostNameToFolderMapping(
                 "calcpaper.local", wwwroot, CoreWebView2HostResourceAccessKind.Allow);
 
@@ -1402,6 +1492,22 @@ internal sealed class MainForm : Form, IMessageFilter
 
             // 关掉启动海报（主窗口本身已经在显示），回到原有的错误弹窗流程
             AbortPoster();
+
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    _webView.Visible = true;
+                    if (_loadingMask != null)
+                    {
+                        _loadingMask.Visible = false;
+                        Controls.Remove(_loadingMask);
+                        _loadingMask.Dispose();
+                        _loadingMask = null;
+                    }
+                }));
+            }
+            catch { /* 窗体销毁中忽略 */ }
 
             MessageBox.Show(
                 Strings.Fmt("msg.webview2", ex.Message),
@@ -1592,6 +1698,13 @@ internal sealed class MainForm : Form, IMessageFilter
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    /// <summary>取祖先窗口（GA_ROOT = 2）：用于把 WebView2 的渲染子窗口归一化到主窗口。</summary>
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    /// <summary>GetAncestor 的 GA_ROOT：沿父链找到顶层窗口。</summary>
+    private const uint GA_ROOT = 2;
 
     /// <summary>取指定窗口所属线程 / 进程 id（前台锁定绕行：附加到前台窗口所在线程）。</summary>
     [DllImport("user32.dll")]

@@ -457,6 +457,10 @@
   function openPanel() {
     if (open) return;
     open = true;
+    /* 与「稿纸列表」互斥：展开运算符号前先收起稿纸列表，两个切换键顺滑切换 */
+    if (root.HistoryPanel && root.HistoryPanel.isOpen && root.HistoryPanel.isOpen()) {
+      root.HistoryPanel.close();
+    }
     if (workspace) workspace.classList.add('menu-open');
     if (toggle) toggle.setAttribute('aria-expanded', 'true');
     if (drawer) drawer.setAttribute('aria-hidden', 'false');

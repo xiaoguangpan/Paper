@@ -1,0 +1,16 @@
+Third-party libraries bundled in this folder (offline, no CDN):
+
+1) Quill 2.0.3 — rich text editor
+   Files: quill.js, quill.snow.css
+   License: BSD-3-Clause (see LICENSE-quill.txt)
+   Source: https://github.com/slab/quill
+
+2) Turndown 7.2.0 — HTML to Markdown conversion
+   Files: turndown.min.js
+   License: MIT (see LICENSE-turndown.txt)
+   Source: https://github.com/mixmark-io/turndown
+
+3) html2canvas 1.4.1 — render note HTML to PNG
+   Files: html2canvas.min.js
+   License: MIT (see LICENSE-html2canvas.txt)
+   Source: https://github.com/niklasvh/html2canvas

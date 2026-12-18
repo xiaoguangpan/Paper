@@ -166,23 +166,17 @@
     return doc ? doc.querySelector('.toolbar__filename') : null;
   }
 
-  /* 已绑定文件 → 显示「当前稿纸：文件名」（不含路径）；未绑定（临时稿纸）→
-     显示「当前稿纸：临时稿纸」。超长文件名由 CSS 以省略号截断，
-     已绑定时悬停提示为两行：第 1 行完整路径（带「当前稿纸：」前缀）、
-     第 2 行「右键打开路径查看」；未绑定时不挂提示（右键也无操作）。 */
+  /* 底栏「当前稿纸：<名称>」：名称来自当前稿纸元信息（HistoryPanel.getName），
+     未命名时显示「未命名稿纸」。 */
   function updateFilename() {
     var node = filenameNode();
     if (!node) return;
-    if (boundPath) {
-      node.textContent = t(FILENAME_PREFIX_KEY) + baseName(boundPath);
-      if (node.setAttribute) {
-        node.setAttribute('data-tip',
-          t(FILENAME_PREFIX_KEY) + String(boundPath) + '\n' + t(TIP_REVEAL_KEY));
-      }
-    } else {
-      node.textContent = t(FILENAME_PREFIX_KEY) + t(FILENAME_TEMP_KEY);
-      if (node.removeAttribute) node.removeAttribute('data-tip');
+    var name = '';
+    if (root.HistoryPanel && root.HistoryPanel.getName) {
+      name = root.HistoryPanel.getName() || '';
     }
+    node.textContent = t(FILENAME_PREFIX_KEY) + (name || t(FILENAME_TEMP_KEY));
+    if (node.removeAttribute) node.removeAttribute('data-tip');
   }
 
   /* 文件名行单击右键：用默认资源管理器打开当前路径并定位到当前文件
@@ -235,7 +229,16 @@
   function onSettingsMessage(msg) {
     if (!msg) return;
 
-    if (App) App.applySettings({ angleMode: msg.angleMode, useGrouping: msg.useGrouping });
+    if (App) {
+      App.applySettings({
+        angleMode: msg.angleMode,
+        useGrouping: msg.useGrouping,
+        decimals: (typeof msg.decimals === 'number') ? msg.decimals : -1,
+        roundMode: msg.roundMode || 'round',
+        fontFamily: (typeof msg.fontFamily === 'string') ? msg.fontFamily : '',
+        fontSize: msg.fontSize || 'md'
+      });
+    }
 
     for (var i = 0; i < settingsHandlers.length; i++) {
       try {
@@ -252,14 +255,11 @@
     }
   }
 
-  /* 「删除稿纸」按钮可用性：只有绑定了文件才可删；未绑定时给出对应悬停提示。
-     使用 aria-disabled（而非原生 disabled），保证禁用态下仍能悬停出气泡。 */
+  /* 「清空稿纸」按钮：现在总是可用（内容清空后旧稿纸仍保留在列表中）。 */
   function updateDeleteButton() {
     if (!deleteBtn) return;
-    var bound = !!boundPath;
-    deleteBtn.setAttribute('aria-disabled', bound ? 'false' : 'true');
-    deleteBtn.setAttribute('data-tip', bound ? t(TIP_DELETE_KEY) : t(TIP_DELETE_DISABLED_KEY));
-    /* 绑定态变化会覆盖 data-i18n-tip 的静态值：清掉标注，避免语言切换时被静态词条覆写 */
+    deleteBtn.setAttribute('aria-disabled', 'false');
+    deleteBtn.setAttribute('data-tip', t(TIP_DELETE_KEY));
     if (deleteBtn.removeAttribute) deleteBtn.removeAttribute('data-i18n-tip');
   }
 
@@ -432,12 +432,12 @@
     });
   }
 
-  /* 新建稿纸：先解绑当前文件（宿主把 lastFilePath 置空），再新建成空白临时稿纸。
-     顺序很重要 —— 先 unbindFile 再 autosave，宿主才会把内容写进 autosave.json，
-     绝不会改写之前已命名的文件。 */
+  /* 新建稿纸：直接把当前稿纸落进列表（HistoryPanel.beforeNewPaper）后换成新的空白稿纸。 */
   function performNew() {
     if (!App) return;
-    if (Host && Host.post) Host.post('unbindFile');
+    if (root.HistoryPanel && root.HistoryPanel.beforeNewPaper) {
+      root.HistoryPanel.beforeNewPaper();
+    }
     App.newPaper();
     saveNow();   /* 新建后立即落盘，不等防抖 */
   }
@@ -454,53 +454,46 @@
     return false;
   }
 
-  /* 新建稿纸入口：
-       · 临时稿纸且确有内容 → 先弹应用内确认（内容会被清空且可能没另存）
-       · 空白临时稿纸 / 已绑定文件 → 保持原有「直接新建」行为，无任何提示 */
+  /* 新建稿纸：无需确认（旧稿已自动保存在稿纸列表里）。
+     若当前在记事本模式，先保存并切回稿纸视图，否则按钮看起来没有反应。 */
   function onClickNew() {
     if (!App) return;
-    if (!boundPath && paperHasContent()) {
-      askNewWithContent();
-      return;
+    if (root.Notepad && root.Notepad.isOpen && root.Notepad.isOpen()) {
+      if (root.Notepad.flush) root.Notepad.flush();
+      if (root.Notepad.hide) root.Notepad.hide();
+      if (root.HistoryPanel && root.HistoryPanel.setActive) {
+        root.HistoryPanel.setActive('note', null);
+        root.HistoryPanel.setActive('paper', null);
+      }
     }
     performNew();
   }
 
-  /* 临时稿纸有内容时的新建确认：「另存为」（次要）/「仍然新建」（危险）。
-       点「另存为」→ 走既有另存流程，另存成功后自动执行新建；保存对话框里取消则什么都不做。
-       点「仍然新建」→ 直接执行新建。 */
-  function askNewWithContent() {
-    var box = root.ConfirmBox;
-    if (!box || !box.open) { performNew(); return; }   /* 无弹窗能力：退化为直接新建 */
-    box.open({
-      title: t('cf.newTitle'),
-      message: t('cf.newMsg'),
-      cancelText: t('cf.saveAs'),
-      confirmText: t('cf.stillNew'),
-      onCancel: function () {
-        pendingNewAfterSave = true;   /* 由 onSavedMessage 在保存成功后继续新建 */
-        onClickSaveAs();
-      },
-      onConfirm: function () {
-        pendingNewAfterSave = false;
-        performNew();
-      }
-    });
-  }
-
-  /* 删除稿纸：仅当已绑定文件时可用（未绑定时按钮 aria-disabled，点击直接返回）。
-     用应用内确认弹窗；确认后发 deletePaper，由宿主把文件放入回收站。 */
+  /* 清空稿纸：确认后把当前内容清空为一张新纸（旧内容保留在稿纸列表中）。 */
   function onClickDelete() {
-    if (!boundPath) return;                   /* 临时稿纸：没有可删除的文件 */
+    if (root.Notepad && root.Notepad.isOpen && root.Notepad.isOpen()) {
+      if (root.Notepad.clearNote) root.Notepad.clearNote();
+      return;
+    }
+    if (!App) return;
+    if (!paperHasContent()) return;
     var box = root.ConfirmBox;
-    if (!box || !box.open) return;
-    box.open(
-      t('cf.deleteMsg'),
-      function () {
-        if (Host && Host.post) Host.post('deletePaper');
-      },
-      t('cf.deleteTitle')
-    );
+    var doClear = function () {
+      if (root.HistoryPanel && root.HistoryPanel.beforeNewPaper) {
+        root.HistoryPanel.beforeNewPaper();
+      }
+      App.newPaper();
+      saveNow();
+    };
+
+    if (!box || !box.open) { doClear(); return; }
+    box.open({
+      title: t('cf.deleteTitle'),
+      message: t('cf.deleteMsg'),
+      cancelText: t('cf.cancel'),
+      confirmText: t('cf.delete'),
+      onConfirm: doClear
+    });
   }
 
   /* 「新建 / 删除稿纸」两个入口：任何环境都接线（普通浏览器预览里同样可用）；
@@ -587,6 +580,7 @@
     saveNow: saveNow,
     refreshStatus: refreshStatus,
     flash: flash,
+    refreshName: updateFilename,
     getBoundPath: function () {
       return boundPath;
     },

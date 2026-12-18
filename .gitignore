@@ -1,0 +1,17 @@
+# Build outputs
+bin/
+obj/
+publish/
+.vs/
+
+# User-specific files
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Runtime data / caches
+*.db
+*.db-shm
+*.db-wal
+data/

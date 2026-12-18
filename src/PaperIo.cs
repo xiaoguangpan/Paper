@@ -34,7 +34,9 @@ internal sealed class PaperDocument
 /// </summary>
 internal sealed class AppSettings
 {
-    /// <summary>默认全局快捷键。</summary>
+    /// <summary>
+    /// 默认全局快捷键：Alt+C（软件内置默认值）。
+    /// </summary>
     public const string DefaultGlobalHotkey = "Alt+C";
 
     /// <summary>双击键取值前缀（如 "双击 F5"；**存储格式恒为中文规范**）。</summary>
@@ -51,6 +53,18 @@ internal sealed class AppSettings
 
     /// <summary>界面语言（zh-CN / en / ja / ko）；null 表示未显式选择（跟随系统）。</summary>
     public string? Language { get; set; }
+
+    /// <summary>数字字体族（空串 = 默认 Bahnschrift/Segoe UI 栈；否则为系统字体名）。</summary>
+    public string FontFamily { get; set; } = string.Empty;
+
+    /// <summary>界面字号档位：sm / md / lg / xl（统一作用于算式、结果与稿纸列表）。</summary>
+    public string FontSize { get; set; } = "md";
+
+    /// <summary>保留小数位数：-1 表示不处理（默认），0~6 表示固定位数。</summary>
+    public int Decimals { get; set; } = -1;
+
+    /// <summary>舍入方式：round 四舍五入 / ceil 向上取整 / floor 向下取整。</summary>
+    public string RoundMode { get; set; } = "round";
 }
 
 /// <summary>
@@ -186,24 +200,15 @@ internal static class PaperIo
     // ======================================================================
 
     /// <summary>
-    /// 读取设置；文件缺失、为空或损坏时一律返回默认值（deg / true / null / Alt+C），不抛异常。
+    /// 读取设置（来自 SQLite 的 kv['settings']）；缺失、为空或损坏时一律返回默认值，不抛异常。
     /// 一次性迁移：若 json 中不存在 <c>globalHotkey</c> 字段（旧版双开关格式），则按旧字段
-    /// <c>globalHotkeyEnabled</c> / <c>doubleAltEnabled</c> 推导出单值并**回写** settings.json
+    /// <c>globalHotkeyEnabled</c> / <c>doubleAltEnabled</c> 推导出单值并**回写**
     /// （此后只写 globalHotkey 一个字段）。
     /// </summary>
-    public static AppSettings LoadSettings(string? path)
+    public static AppSettings LoadSettings()
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            return new AppSettings();
-        }
-
-        string text;
-        try
-        {
-            text = File.ReadAllText(path, Encoding.UTF8);
-        }
-        catch
+        string? text = Storage.GetValue("settings");
+        if (string.IsNullOrWhiteSpace(text))
         {
             return new AppSettings();
         }
@@ -238,24 +243,21 @@ internal static class PaperIo
 
         if (migrated)
         {
-            WriteMigratedSettings(path, settings);
+            WriteMigratedSettings(settings);
         }
 
         return settings;
     }
 
-    /// <summary>原子写入设置。返回 null 表示成功，否则为中文错误信息。</summary>
-    public static string? SaveSettings(string? path, AppSettings? settings)
+    /// <summary>写入设置（存入 SQLite 的 kv['settings']）。返回 null 表示成功，否则为中文错误信息。</summary>
+    public static string? SaveSettings(AppSettings? settings)
     {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return Strings.Get("err.pathEmpty");
-        }
-
         try
         {
-            WriteJsonAtomic(path, NormalizeSettings(settings));
-            return null;
+            string json = JsonSerializer.Serialize(NormalizeSettings(settings), JsonOptions);
+            return Storage.SetValue("settings", json)
+                ? null
+                : Strings.Fmt("err.writeSettingsFailed", "数据库写入失败");
         }
         catch (Exception ex)
         {
@@ -264,9 +266,78 @@ internal static class PaperIo
     }
 
     // ======================================================================
+    // 自动保存（数据库 kv['autosave']；未绑定稿纸文件时使用）
+    // ======================================================================
+
+    /// <summary>把当前稿纸行写入数据库的自动保存槽位。返回 null 表示成功。</summary>
+    public static string? SaveAutosave(IEnumerable<PaperRow>? rows)
+    {
+        try
+        {
+            var document = new PaperDocument { Version = 1, Rows = NormalizeRows(rows) };
+            string json = JsonSerializer.Serialize(document, JsonOptions);
+            return Storage.SetValue("autosave", json)
+                ? null
+                : Strings.Fmt("err.writeFailed", "数据库写入失败");
+        }
+        catch (Exception ex)
+        {
+            return Strings.Fmt("err.writeFailed", ex.Message);
+        }
+    }
+
+    /// <summary>读取数据库里的自动保存。没有数据时返回 (null, null, null)。</summary>
+    public static (List<PaperRow>? Rows, string? Error, string? Warning) LoadAutosave()
+    {
+        string? text = Storage.GetValue("autosave");
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return (null, null, null);
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(text);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("rows", out JsonElement rowsElement) ||
+                rowsElement.ValueKind != JsonValueKind.Array)
+            {
+                return (null, InvalidPaperMessage, null);
+            }
+
+            string? warning = null;
+            if (!root.TryGetProperty("version", out JsonElement versionElement) ||
+                versionElement.ValueKind != JsonValueKind.Number ||
+                versionElement.GetInt32() != 1)
+            {
+                warning = "自动保存的 version 字段缺失或非 1";
+            }
+
+            var rows = new List<PaperRow>();
+            foreach (JsonElement item in rowsElement.EnumerateArray())
+            {
+                rows.Add(item.ValueKind == JsonValueKind.Object
+                    ? new PaperRow { Expr = ReadString(item, "expr"), Note = ReadString(item, "note") }
+                    : new PaperRow());
+            }
+
+            return (rows, null, warning);
+        }
+        catch
+        {
+            return (null, InvalidPaperMessage, null);
+        }
+    }
+
+    // ======================================================================
     // 内部实现
     // ======================================================================
 
+    /// <summary>
+    /// 把任意行集合规整为「非空引用 + 字符串非 null」的列表（顺带深拷贝）。
+    /// 供自动保存与历史快照共用（历史模块经 NormalizeRowsPublic 调用）。
+    /// </summary>
     private static List<PaperRow> NormalizeRows(IEnumerable<PaperRow>? rows)
     {
         var list = new List<PaperRow>();
@@ -293,6 +364,9 @@ internal static class PaperIo
         return list;
     }
 
+    /// <summary>供历史模块复用的行规整入口（深拷贝，避免快照与界面共享引用）。</summary>
+    internal static List<PaperRow> NormalizeRowsPublic(IEnumerable<PaperRow>? rows) => NormalizeRows(rows);
+
     /// <summary>
     /// 把设置规整到合法取值：angleMode ∈ {deg, rad}，useGrouping 为布尔，lastFilePath 空即 null，
     /// globalHotkey 去首尾空白（空串表示「未设置」，原样保留，不回落默认值）。
@@ -311,8 +385,46 @@ internal static class PaperIo
             LastFilePath = string.IsNullOrWhiteSpace(settings.LastFilePath) ? null : settings.LastFilePath,
             GlobalHotkey = settings.GlobalHotkey?.Trim() ?? string.Empty,
             /* 非法语言一律规整为 null（跟随系统），避免脏值写盘 */
-            Language = Strings.Normalize(settings.Language)
+            Language = Strings.Normalize(settings.Language),
+            FontFamily = NormalizeFontFamily(settings.FontFamily),
+            FontSize = NormalizeFontSize(settings.FontSize),
+            Decimals = NormalizeDecimals(settings.Decimals),
+            RoundMode = NormalizeRoundMode(settings.RoundMode)
         };
+    }
+
+    /// <summary>可选数字字体白名单（空串 = 默认字体栈；其余为 Windows 自带字体）。</summary>
+    private static readonly string[] AllowedFontFamilies =
+    {
+        "", "Bahnschrift", "Segoe UI", "Arial", "Consolas", "Microsoft YaHei UI", "Cascadia Mono"
+    };
+
+    private static string NormalizeFontFamily(string? value)
+    {
+        string trimmed = (value ?? string.Empty).Trim();
+        foreach (string allowed in AllowedFontFamilies)
+        {
+            if (string.Equals(allowed, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                return allowed;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static string NormalizeFontSize(string? value)
+    {
+        string v = (value ?? string.Empty).Trim().ToLowerInvariant();
+        return (v == "sm" || v == "md" || v == "lg" || v == "xl") ? v : "md";
+    }
+
+    private static int NormalizeDecimals(int value) => (value >= 0 && value <= 6) ? value : -1;
+
+    private static string NormalizeRoundMode(string? value)
+    {
+        string v = (value ?? string.Empty).Trim().ToLowerInvariant();
+        return (v == "ceil" || v == "floor" || v == "round") ? v : "round";
     }
 
     /// <summary>
@@ -346,13 +458,13 @@ internal static class PaperIo
         return string.Empty;
     }
 
-    /// <summary>把迁移结果回写 settings.json（只写新字段），并记录日志。</summary>
-    private static void WriteMigratedSettings(string path, AppSettings settings)
+    /// <summary>把迁移结果回写设置（只写新字段），并记录日志。</summary>
+    private static void WriteMigratedSettings(AppSettings settings)
     {
         string display = settings.GlobalHotkey.Length == 0 ? "未设置" : settings.GlobalHotkey;
         Logger.Info($"设置迁移: 全局快捷键 → {display}");
 
-        string? error = SaveSettings(path, settings);
+        string? error = SaveSettings(settings);
         if (error != null)
         {
             Logger.Error("设置迁移回写失败: " + error);
@@ -360,7 +472,7 @@ internal static class PaperIo
     }
 
     /// <summary>原子写入：先写 path + ".tmp"，成功后 File.Move 覆盖目标；失败清理临时文件。</summary>
-    private static void WriteJsonAtomic<T>(string path, T value)
+    internal static void WriteJsonAtomic<T>(string path, T value)
     {
         string json = JsonSerializer.Serialize(value, JsonOptions);
 

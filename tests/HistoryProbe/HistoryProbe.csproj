@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>CalcPaper</RootNamespace>
+    <AssemblyName>HistoryProbe</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Probe.cs" />
+    <Compile Include="..\..\src\History.cs" />
+    <Compile Include="..\..\src\PaperIo.cs" />
+    <Compile Include="..\..\src\AppPaths.cs" />
+    <Compile Include="..\..\src\Strings.cs" />
+    <Compile Include="..\..\src\Storage.cs" />
+    <Compile Include="..\..\src\NoteStore.cs" />
+    <Compile Include="..\..\src\SearchStore.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+  </ItemGroup>
+
+</Project>

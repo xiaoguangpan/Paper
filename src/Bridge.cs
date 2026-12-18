@@ -155,6 +155,10 @@ internal sealed class Bridge
                         HandleCopyToClipboard(root);
                         break;
 
+                    case "copyImage":
+                        HandleCopyImage(root);
+                        break;
+
                     case "saveAs":
                         HandleSaveAs(root);
                         break;
@@ -197,6 +201,48 @@ internal sealed class Bridge
 
                     case "setSettings":
                         HandleSetSettings(root);
+                        break;
+
+                    // ── 计算历史（右侧按日期分组的快照列表）──────────────────
+                    case "historyList":
+                        HandleHistoryList(root);
+                        break;
+
+                    case "historySave":
+                        HandleHistorySave(root);
+                        break;
+
+                    case "historyOpen":
+                        HandleHistoryOpen(root);
+                        break;
+
+                    case "historyDelete":
+                        HandleHistoryDelete(root);
+                        break;
+
+                    // ── 记事本、全局检索、导出 ─────────────────────────────
+                    case "noteList":
+                        HandleNoteList(root);
+                        break;
+
+                    case "noteSave":
+                        HandleNoteSave(root);
+                        break;
+
+                    case "noteOpen":
+                        HandleNoteOpen(root);
+                        break;
+
+                    case "noteDelete":
+                        HandleNoteDelete(root);
+                        break;
+
+                    case "search":
+                        HandleSearch(root);
+                        break;
+
+                    case "exportFile":
+                        HandleExportFile(root);
                         break;
 
                     case "confirm":
@@ -346,7 +392,7 @@ internal sealed class Bridge
         Send(new { type = "opened", ok = true, path, paper = new { rows } });
     }
 
-    /// <summary>自动保存：优先写绑定文件，否则写 autosave.json。</summary>
+    /// <summary>自动保存：优先写绑定文件，否则写数据库的 autosave 槽位。</summary>
     private void HandleAutosave(JsonElement root)
     {
         List<PaperRow>? rows = ReadPaperRows(root);
@@ -355,14 +401,25 @@ internal sealed class Bridge
             return;
         }
 
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        AppSettings settings = PaperIo.LoadSettings();
         string? bound = settings.LastFilePath;
         bool useBound = !string.IsNullOrWhiteSpace(bound) && File.Exists(bound);
 
-        string target = useBound ? bound! : AppPaths.AutosaveFile;
         bool isAuto = !useBound;
+        string? error;
+        string target;
 
-        string? error = PaperIo.SavePaper(target, rows);
+        if (useBound)
+        {
+            target = bound!;
+            error = PaperIo.SavePaper(target, rows);
+        }
+        else
+        {
+            target = "数据库";
+            error = PaperIo.SaveAutosave(rows);
+        }
+
         if (error != null)
         {
             Logger.Error($"自动保存失败: {target} | {error}");
@@ -370,64 +427,297 @@ internal sealed class Bridge
             return;
         }
 
-        Logger.Info($"自动保存完成: {target}（{rows.Count} 行）");
+        Logger.Info($"自动保存完成: {(useBound ? target : "数据库")}（{rows.Count} 行）");
         Send(new
         {
             type = "autosaved",
             ok = true,
-            path = target,
+            path = useBound ? target : (string?)null,
             auto = isAuto,
             at = DateTime.Now.ToString("HH:mm")
         });
     }
 
     /// <summary>
-    /// 启动恢复：上次绑定文件 → autosave.json → 空白新稿纸。
+    /// 启动：每次都是全新的空白稿纸；之前的内容都在「稿纸列表」（历史）里，点选即可恢复。
     /// </summary>
     private void HandleGetPaper(JsonElement root)
     {
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
-        string? last = settings.LastFilePath;
-
-        if (!string.IsNullOrWhiteSpace(last) && File.Exists(last))
-        {
-            var (rows, error, warning) = PaperIo.LoadPaper(last);
-            if (rows != null)
-            {
-                if (!string.IsNullOrEmpty(warning))
-                {
-                    Logger.Info($"加载稿纸提示: {warning}");
-                }
-
-                Logger.Info($"加载稿纸: {last}（{rows.Count} 行）");
-                Send(new { type = "paper", rows, path = last, fromAuto = false, isNew = false });
-                return;
-            }
-
-            Logger.Error($"加载绑定稿纸失败: {last} | {error}");
-        }
-
-        if (File.Exists(AppPaths.AutosaveFile))
-        {
-            var (rows, error, warning) = PaperIo.LoadPaper(AppPaths.AutosaveFile);
-            if (rows != null)
-            {
-                if (!string.IsNullOrEmpty(warning))
-                {
-                    Logger.Info($"加载自动保存提示: {warning}");
-                }
-
-                Logger.Info($"恢复自动保存: {AppPaths.AutosaveFile}（{rows.Count} 行）");
-                Send(new { type = "paper", rows, path = (string?)null, fromAuto = true, isNew = false });
-                return;
-            }
-
-            Logger.Error($"读取自动保存失败: {AppPaths.AutosaveFile} | {error}");
-        }
-
-        Logger.Info("无历史稿纸，新建空白稿纸");
+        Logger.Info("启动：新建空白稿纸");
         var newRows = new List<PaperRow> { new() };
         Send(new { type = "paper", rows = newRows, path = (string?)null, fromAuto = false, isNew = true });
+    }
+
+    // ======================================================================
+    // 计算历史（右侧按日期分组的历史面板）
+    //
+    // 语义：一条历史 = 一次「编辑会话」的快照。同一会话内反复修改只更新时间，
+    // 不新增条目；空白稿纸不入历史。数据存 data\history.json。
+    //
+    // JS → C#：
+    //   { "cmd": "historyList" }
+    //   { "cmd": "historySave", "id": "h..."|null, "paper": { "rows": [...] } }
+    //   { "cmd": "historyOpen", "id": "h..." }
+    //   { "cmd": "historyDelete", "id": "h..." }（只支持单条删除，无全量清空）
+    // C# → JS：
+    //   { "type": "historyList", "items": [{ id, date, time, at, preview, rowCount }] }
+    //   { "type": "historySaved", "ok", "id"?, "isNew"?, "skipped"?, "date"?, "time"?, "at"?,
+    //                             "preview"?, "rowCount"?, "error"? }
+    //   { "type": "historyOpened", "ok", "id", "rows"?, "error"? }
+    //   { "type": "historyDeleted", "ok", "id", "error"? }
+    //
+    // date / time / at 由宿主格式化好再下发，页面只做字符串切分，避免时区解析差异。
+    // ======================================================================
+
+    private void HandleHistoryList(JsonElement root)
+    {
+        HistoryDocument document = HistoryStore.Load();
+        var items = new List<object>(document.Items.Count);
+        foreach (HistoryItem item in document.Items)
+        {
+            items.Add(new
+            {
+                id = item.Id,
+                date = item.At.ToString("yyyy-MM-dd"),
+                time = item.At.ToString("HH:mm"),
+                at = item.At.ToString("yyyy-MM-ddTHH:mm:ss"),
+                preview = item.Preview,
+                name = item.Name ?? string.Empty,
+                locked = item.Locked,
+                rowCount = item.Rows != null ? item.Rows.Count : 0
+            });
+        }
+
+        Send(new { type = "historyList", items });
+    }
+
+    private void HandleHistorySave(JsonElement root)
+    {
+        List<PaperRow>? rows = ReadPaperRows(root);
+        if (rows == null)
+        {
+            return;
+        }
+
+        string id = GetString(root, "id");
+
+        // 可选：name / locked（改名、锁定与快照一起写入；缺省表示不改动）
+        string? name = null;
+        if (root.TryGetProperty("name", out JsonElement nameEl) && nameEl.ValueKind == JsonValueKind.String)
+        {
+            name = nameEl.GetString() ?? string.Empty;
+        }
+
+        bool? locked = null;
+        if (root.TryGetProperty("locked", out JsonElement lockEl) &&
+            (lockEl.ValueKind == JsonValueKind.True || lockEl.ValueKind == JsonValueKind.False))
+        {
+            locked = lockEl.GetBoolean();
+        }
+
+        (HistoryItem? item, bool isNew, bool skipped, string? error) =
+            HistoryStore.Upsert(string.IsNullOrWhiteSpace(id) ? null : id, rows, name, locked);
+
+        if (skipped)
+        {
+            // 空白稿纸：静默跳过（不是错误，页面据此不刷新列表）
+            Send(new { type = "historySaved", ok = true, skipped = true });
+            return;
+        }
+
+        if (error != null || item == null)
+        {
+            Logger.Error("写入历史记录失败: " + error);
+            Send(new { type = "historySaved", ok = false, error });
+            return;
+        }
+
+        Logger.Info($"{(isNew ? "新增" : "更新")}稿纸: {item.Id}（{item.Rows.Count} 行）");
+        Send(new
+        {
+            type = "historySaved",
+            ok = true,
+            id = item.Id,
+            isNew,
+            date = item.At.ToString("yyyy-MM-dd"),
+            time = item.At.ToString("HH:mm"),
+            at = item.At.ToString("yyyy-MM-ddTHH:mm:ss"),
+            preview = item.Preview,
+            name = item.Name,
+            locked = item.Locked,
+            rowCount = item.Rows.Count
+        });
+    }
+
+    private void HandleHistoryOpen(JsonElement root)
+    {
+        string id = GetString(root, "id");
+        HistoryItem? item = HistoryStore.Get(id);
+        if (item == null)
+        {
+            Logger.Error($"稿纸不存在: {id}");
+            Send(new { type = "historyOpened", ok = false, id, error = Strings.Get("err.historyNotFound") });
+            return;
+        }
+
+        Logger.Info($"打开稿纸: {id}（{item.Rows.Count} 行）");
+        Send(new
+        {
+            type = "historyOpened",
+            ok = true,
+            id = item.Id,
+            rows = item.Rows,
+            name = item.Name,
+            locked = item.Locked
+        });
+    }
+
+    private void HandleHistoryDelete(JsonElement root)
+    {
+        string id = GetString(root, "id");
+        (bool ok, string? error) = HistoryStore.Delete(id);
+        if (error != null)
+        {
+            Logger.Error($"删除历史记录失败: {id} | {error}");
+            Send(new { type = "historyDeleted", ok = false, id, error });
+            return;
+        }
+
+        Logger.Info($"删除历史记录: {id}（命中: {ok}）");
+        Send(new { type = "historyDeleted", ok = true, id });
+    }
+
+    // ======================================================================
+    // 记事本 / 全局检索 / 导出
+    // JS → C#：
+    //   { "cmd":"noteList" }
+    //   { "cmd":"noteSave", "id"?, "name", "html", "locked" }
+    //   { "cmd":"noteOpen", "id" } / noteDelete（无全量清空命令）
+    //   { "cmd":"search", "query", "limit"? }
+    //   { "cmd":"exportFile", "format":"md|html|png|txt", "suggestedName", "content" }
+    // C# → JS：noteList / noteSaved / noteOpened / noteDeleted /
+    //          searchResult / exported / error
+    // ======================================================================
+
+    private void HandleNoteList(JsonElement root)
+    {
+        Logger.Info("页面请求记事本列表");
+        var items = new List<object>();
+        foreach (NoteItem item in NoteStore.Load())
+        {
+            items.Add(new
+            {
+                id = item.Id,
+                date = item.At.ToString("yyyy-MM-dd"),
+                time = item.At.ToString("HH:mm"),
+                at = item.At.ToString("yyyy-MM-ddTHH:mm:ss"),
+                preview = item.Preview,
+                name = item.Name,
+                locked = item.Locked
+            });
+        }
+
+        Send(new { type = "noteList", items });
+    }
+
+    private void HandleNoteSave(JsonElement root)
+    {
+        string id = GetString(root, "id");
+        string name = GetString(root, "name");
+        string html = GetString(root, "html");
+        bool locked = false;
+        if (root.TryGetProperty("locked", out JsonElement lockEl) &&
+            (lockEl.ValueKind == JsonValueKind.True || lockEl.ValueKind == JsonValueKind.False))
+        {
+            locked = lockEl.GetBoolean();
+        }
+
+        NoteItem? item = NoteStore.Upsert(
+            string.IsNullOrWhiteSpace(id) ? null : id, name, html, locked);
+        if (item == null)
+        {
+            Send(new { type = "noteSaved", ok = false, error = Strings.Get("err.writeFailed") });
+            return;
+        }
+
+        Send(new
+        {
+            type = "noteSaved",
+            ok = true,
+            id = item.Id,
+            name = item.Name,
+            locked = item.Locked,
+            date = item.At.ToString("yyyy-MM-dd"),
+            time = item.At.ToString("HH:mm"),
+            at = item.At.ToString("yyyy-MM-ddTHH:mm:ss"),
+            preview = item.Preview
+        });
+    }
+
+    private void HandleNoteOpen(JsonElement root)
+    {
+        string id = GetString(root, "id");
+        NoteItem? item = NoteStore.Get(id);
+        if (item == null)
+        {
+            Send(new { type = "noteOpened", ok = false, id, error = Strings.Get("err.historyNotFound") });
+            return;
+        }
+
+        Send(new
+        {
+            type = "noteOpened",
+            ok = true,
+            id = item.Id,
+            html = item.ContentHtml,
+            name = item.Name,
+            locked = item.Locked
+        });
+    }
+
+    private void HandleNoteDelete(JsonElement root)
+    {
+        string id = GetString(root, "id");
+        bool ok = NoteStore.Delete(id);
+        Send(new { type = "noteDeleted", ok, id });
+    }
+
+    private void HandleSearch(JsonElement root)
+    {
+        string query = GetString(root, "query");
+        int limit = 200;
+        if (root.TryGetProperty("limit", out JsonElement limitEl) &&
+            limitEl.ValueKind == JsonValueKind.Number &&
+            limitEl.TryGetInt32(out int requested))
+        {
+            limit = Math.Max(1, Math.Min(requested, SearchStore.MaxResults));
+        }
+
+        if (!SearchStore.IsValid(query))
+        {
+            Send(new { type = "searchResult", ok = false, query, error = Strings.Fmt("err.badValue", "query") });
+            return;
+        }
+
+        List<SearchHit> hits = SearchStore.Search(query, limit);
+        Send(new { type = "searchResult", ok = true, query, hits });
+    }
+
+    private void HandleExportFile(JsonElement root)
+    {
+        string format = GetString(root, "format").Trim().ToLowerInvariant();
+        string suggestedName = GetString(root, "suggestedName");
+        string content = GetString(root, "content");
+
+        string? error = ExportFileService.Save(format, suggestedName, content, out string? path);
+        Send(new
+        {
+            type = "exported",
+            ok = error == null,
+            format,
+            path = path ?? string.Empty,
+            error = error ?? string.Empty
+        });
     }
 
     /// <summary>
@@ -438,7 +728,7 @@ internal sealed class Bridge
     /// </summary>
     private void HandleGetSettings(JsonElement root)
     {
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        AppSettings settings = PaperIo.LoadSettings();
 
         bool startOnBoot = AutoStart.IsEnabled(out string? bootError);
         if (bootError != null)
@@ -451,6 +741,10 @@ internal sealed class Bridge
             type = "settings",
             angleMode = settings.AngleMode,
             useGrouping = settings.UseGrouping,
+            fontFamily = settings.FontFamily,
+            fontSize = settings.FontSize,
+            decimals = settings.Decimals,
+            roundMode = settings.RoundMode,
             startOnBoot,
             globalHotkey = settings.GlobalHotkey,
             hotkeyError = _form.HotkeyError,
@@ -468,7 +762,7 @@ internal sealed class Bridge
     /// </summary>
     private void HandleSetSettings(JsonElement root)
     {
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        AppSettings settings = PaperIo.LoadSettings();
 
         // 本次是否改动了会影响热键注册的项（用于决定是否重新注册）
         bool inputChanged = false;
@@ -507,6 +801,76 @@ internal sealed class Bridge
             }
 
             settings.UseGrouping = groupingElement.GetBoolean();
+        }
+
+        // 数字字体（白名单内的系统字体名；空串 = 默认字体栈）
+        if (root.TryGetProperty("fontFamily", out JsonElement fontElement))
+        {
+            if (fontElement.ValueKind != JsonValueKind.String)
+            {
+                Logger.Error("setSettings 参数类型错误: fontFamily");
+                SendError(Strings.Fmt("err.badParamType", "fontFamily"));
+                return;
+            }
+
+            settings.FontFamily = fontElement.GetString() ?? string.Empty;
+        }
+
+        // 字号档位（sm / md / lg / xl）
+        if (root.TryGetProperty("fontSize", out JsonElement fontSizeElement))
+        {
+            if (fontSizeElement.ValueKind != JsonValueKind.String)
+            {
+                Logger.Error("setSettings 参数类型错误: fontSize");
+                SendError(Strings.Fmt("err.badParamType", "fontSize"));
+                return;
+            }
+
+            string sizeRaw = (fontSizeElement.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+            if (sizeRaw != "sm" && sizeRaw != "md" && sizeRaw != "lg" && sizeRaw != "xl")
+            {
+                Logger.Error($"setSettings 参数取值非法: fontSize={sizeRaw}");
+                SendError(Strings.Fmt("err.badValue", "fontSize"));
+                return;
+            }
+
+            settings.FontSize = sizeRaw;
+        }
+
+        // 小数位数（-1 = 不处理；0~6 = 固定位数）
+        if (root.TryGetProperty("decimals", out JsonElement decimalsElement))
+        {
+            if (decimalsElement.ValueKind != JsonValueKind.Number ||
+                !decimalsElement.TryGetInt32(out int decimalsValue) ||
+                decimalsValue < -1 || decimalsValue > 6)
+            {
+                Logger.Error($"setSettings 参数取值非法: decimals={decimalsElement}");
+                SendError(Strings.Fmt("err.badValue", "decimals"));
+                return;
+            }
+
+            settings.Decimals = decimalsValue;
+        }
+
+        // 舍入方式（round / ceil / floor）
+        if (root.TryGetProperty("roundMode", out JsonElement roundElement))
+        {
+            if (roundElement.ValueKind != JsonValueKind.String)
+            {
+                Logger.Error("setSettings 参数类型错误: roundMode");
+                SendError(Strings.Fmt("err.badParamType", "roundMode"));
+                return;
+            }
+
+            string roundRaw = (roundElement.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+            if (roundRaw != "round" && roundRaw != "ceil" && roundRaw != "floor")
+            {
+                Logger.Error($"setSettings 参数取值非法: roundMode={roundRaw}");
+                SendError(Strings.Fmt("err.badValue", "roundMode"));
+                return;
+            }
+
+            settings.RoundMode = roundRaw;
         }
 
         // 全局快捷键：唯一取值（组合键 / "双击 XXX" / 空串=未设置）。
@@ -641,6 +1005,10 @@ internal sealed class Bridge
             type = "settings",
             angleMode = settings.AngleMode,
             useGrouping = settings.UseGrouping,
+            fontFamily = settings.FontFamily,
+            fontSize = settings.FontSize,
+            decimals = settings.Decimals,
+            roundMode = settings.RoundMode,
             startOnBoot,
             globalHotkey = settings.GlobalHotkey,
             hotkeyError = _form.HotkeyError,
@@ -678,6 +1046,44 @@ internal sealed class Bridge
 
         Logger.Info($"已复制到剪贴板（{text.Length} 字符）");
         Send(new { type = "copied", ok = true, text });
+    }
+
+    /// <summary>
+    /// 复制稿纸为图片：页面用 canvas 渲染出 PNG（dataURL）发来，宿主解码后写入剪贴板。
+    /// </summary>
+    private void HandleCopyImage(JsonElement root)
+    {
+        if (!root.TryGetProperty("dataUrl", out JsonElement dataElement) ||
+            dataElement.ValueKind != JsonValueKind.String)
+        {
+            Logger.Error("copyImage 参数缺失或类型错误: dataUrl");
+            Send(new { type = "copied", ok = false, error = Strings.Fmt("err.badParam", "dataUrl") });
+            return;
+        }
+
+        string text = dataElement.GetString() ?? string.Empty;
+        const string prefix = "data:image/png;base64,";
+        if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            Logger.Error("copyImage 的 dataUrl 不是 PNG");
+            Send(new { type = "copied", ok = false, error = "图片格式错误" });
+            return;
+        }
+
+        try
+        {
+            byte[] bytes = Convert.FromBase64String(text.Substring(prefix.Length));
+            using var stream = new MemoryStream(bytes);
+            using System.Drawing.Image image = System.Drawing.Image.FromStream(stream);
+            System.Windows.Forms.Clipboard.SetImage(image);
+            Logger.Info($"已复制图片到剪贴板（{bytes.Length} 字节）");
+            Send(new { type = "copied", ok = true, image = true });
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("写入图片到剪贴板失败: " + ex.Message);
+            Send(new { type = "copied", ok = false, error = ex.Message });
+        }
     }
 
     /// <summary>
@@ -735,7 +1141,7 @@ internal sealed class Bridge
     /// </summary>
     private void HandleDeletePaper(JsonElement root)
     {
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        AppSettings settings = PaperIo.LoadSettings();
         string? path = settings.LastFilePath;
 
         if (string.IsNullOrWhiteSpace(path))
@@ -769,7 +1175,7 @@ internal sealed class Bridge
     /// <summary>解绑当前文件（只清空 lastFilePath，不删除磁盘文件）。</summary>
     private void HandleUnbindFile(JsonElement root)
     {
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        AppSettings settings = PaperIo.LoadSettings();
         string? path = settings.LastFilePath;
 
         ClearLastFilePath();
@@ -785,7 +1191,7 @@ internal sealed class Bridge
     /// </summary>
     private void HandleRevealFile(JsonElement root)
     {
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        AppSettings settings = PaperIo.LoadSettings();
         string? path = settings.LastFilePath;
 
         if (string.IsNullOrWhiteSpace(path))
@@ -877,7 +1283,7 @@ internal sealed class Bridge
     /// <summary>把 settings.lastFilePath 置 null 并保存设置（保留 menuOrder）。</summary>
     private static void ClearLastFilePath()
     {
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        AppSettings settings = PaperIo.LoadSettings();
         settings.LastFilePath = null;
 
         string? error = SaveSettingsWithMenuOrder(settings, ReadMenuOrder());
@@ -890,7 +1296,7 @@ internal sealed class Bridge
     /// <summary>把当前绑定文件写入 settings.lastFilePath（此后自动保存的目标）。</summary>
     private static void BindLastFile(string path)
     {
-        AppSettings settings = PaperIo.LoadSettings(AppPaths.SettingsFile);
+        AppSettings settings = PaperIo.LoadSettings();
         settings.LastFilePath = path;
 
         string? error = SaveSettingsWithMenuOrder(settings, ReadMenuOrder());
@@ -963,15 +1369,15 @@ internal sealed class Bridge
     /// <summary>从 settings.json 读取 menuOrder；字段缺失 / 非法时返回 null（界面用默认顺序）。</summary>
     private static List<string>? ReadMenuOrder()
     {
-        string path = AppPaths.SettingsFile;
         try
         {
-            if (!File.Exists(path))
+            string? text = Storage.GetValue("settings");
+            if (string.IsNullOrWhiteSpace(text))
             {
                 return null;
             }
 
-            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+            using JsonDocument document = JsonDocument.Parse(text);
             if (document.RootElement.ValueKind != JsonValueKind.Object ||
                 !document.RootElement.TryGetProperty(MenuOrderProperty, out JsonElement element) ||
                 element.ValueKind != JsonValueKind.Array)
@@ -1012,18 +1418,12 @@ internal sealed class Bridge
         }
 
         List<string> clean = NormalizeMenuOrder(order);
-        string path = AppPaths.SettingsFile;
         try
         {
-            JsonObject root;
-            if (File.Exists(path))
-            {
-                root = JsonNode.Parse(File.ReadAllText(path, Encoding.UTF8)) as JsonObject ?? new JsonObject();
-            }
-            else
-            {
-                root = new JsonObject();
-            }
+            string? existing = Storage.GetValue("settings");
+            JsonObject root = !string.IsNullOrWhiteSpace(existing)
+                ? (JsonNode.Parse(existing) as JsonObject ?? new JsonObject())
+                : new JsonObject();
 
             var array = new JsonArray();
             foreach (string id in clean)
@@ -1033,16 +1433,9 @@ internal sealed class Bridge
 
             root[MenuOrderProperty] = array;
 
-            string? directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            string tempPath = path + ".tmp";
-            File.WriteAllText(tempPath, root.ToJsonString(MenuOrderJson), new UTF8Encoding(false));
-            File.Move(tempPath, path, overwrite: true);
-            return null;
+            return Storage.SetValue("settings", root.ToJsonString(MenuOrderJson))
+                ? null
+                : Strings.Fmt("err.menuOrderFailed", "数据库写入失败");
         }
         catch (Exception ex)
         {
@@ -1107,7 +1500,7 @@ internal sealed class Bridge
     /// <summary>保存设置后再合并写回 menuOrder（PaperIo.SaveSettings 会覆盖整份文件）。</summary>
     private static string? SaveSettingsWithMenuOrder(AppSettings settings, List<string>? menuOrder)
     {
-        string? error = PaperIo.SaveSettings(AppPaths.SettingsFile, settings);
+        string? error = PaperIo.SaveSettings(settings);
         if (error != null)
         {
             return error;

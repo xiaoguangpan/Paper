@@ -69,10 +69,20 @@
   var current = {
     angleMode: 'deg',
     useGrouping: true,
+    fontFamily: '',
+    fontSize: 'md',
+    decimals: -1,
+    roundMode: 'round',
     startOnBoot: false,
     globalHotkey: '',
     hotkeyError: ''
   };
+
+  /* 数字字体 / 字号 / 小数位 / 舍入方式控件 */
+  var fontSelect = null;
+  var decimalsSelect = null;
+  var roundSelect = null;
+  var fontSizeButtons = [];
 
   /* 面板是否处于展开状态 */
   var opened = false;
@@ -157,6 +167,16 @@
 
     /* 千分位开关 */
     renderSwitch(groupingSwitch, current.useGrouping === true);
+
+    /* 数字字体 / 字号 / 小数位数 / 舍入方式 */
+    if (fontSelect) fontSelect.value = current.fontFamily || '';
+    if (decimalsSelect) decimalsSelect.value = String(typeof current.decimals === 'number' ? current.decimals : -1);
+    if (roundSelect) roundSelect.value = current.roundMode || 'round';
+    for (var f = 0; f < fontSizeButtons.length; f++) {
+      var sizeBtn = fontSizeButtons[f];
+      if (sizeBtn.getAttribute('data-size') === current.fontSize) sizeBtn.classList.add('is-on');
+      else sizeBtn.classList.remove('is-on');
+    }
 
     /* 开机自启动开关（+ 宿主不可用时的弱化态） */
     renderSwitch(bootSwitch, current.startOnBoot === true);
@@ -422,6 +442,42 @@
     render();
   }
 
+  /* 数字字体：本地立即生效 + 通知宿主持久化 */
+  function chooseFont(family) {
+    current.fontFamily = family || '';
+    if (App && App.applySettings) App.applySettings({ fontFamily: current.fontFamily });
+    if (hostReady() && Host.post) Host.post('setSettings', { fontFamily: current.fontFamily });
+    render();
+  }
+
+  /* 字体大小档位：统一作用于算式、结果与稿纸列表 */
+  function chooseFontSize(size) {
+    if (size !== 'sm' && size !== 'md' && size !== 'lg' && size !== 'xl') return;
+    current.fontSize = size;
+    if (App && App.applySettings) App.applySettings({ fontSize: size });
+    if (hostReady() && Host.post) Host.post('setSettings', { fontSize: size });
+    render();
+  }
+
+  /* 小数位数：-1 = 不限制；0~6 = 固定位数（配合舍入方式） */
+  function chooseDecimals(value) {
+    var n = parseInt(value, 10);
+    if (isNaN(n) || n < -1 || n > 6) n = -1;
+    current.decimals = n;
+    if (App && App.applySettings) App.applySettings({ decimals: n, roundMode: current.roundMode });
+    if (hostReady() && Host.post) Host.post('setSettings', { decimals: n });
+    render();
+  }
+
+  /* 舍入方式：四舍五入 / 向上取整 / 向下取整 */
+  function chooseRound(mode) {
+    if (mode !== 'round' && mode !== 'ceil' && mode !== 'floor') return;
+    current.roundMode = mode;
+    if (App && App.applySettings) App.applySettings({ roundMode: mode, decimals: current.decimals });
+    if (hostReady() && Host.post) Host.post('setSettings', { roundMode: mode });
+    render();
+  }
+
   /* 开机自启动：只通知宿主；不在本地先行改状态，等宿主回发实际状态再回显。
      失败时宿主会回发实际状态（回滚）并用 error 提示。 */
   function toggleBoot() {
@@ -649,7 +705,7 @@
     if (hostReady() && Host.post) Host.post('setSettings', { globalHotkey: '' });
   }
 
-  /* 重置为默认快捷键 Alt+C */
+  /* 重置为默认快捷键 Alt+C（与宿主 AppSettings.DefaultGlobalHotkey 保持一致） */
   function resetHotkey() {
     if (recording) stopRecording();
     hideRecordHint();
@@ -675,6 +731,10 @@
 
     if (msg.angleMode === 'deg' || msg.angleMode === 'rad') current.angleMode = msg.angleMode;
     if (msg.useGrouping === true || msg.useGrouping === false) current.useGrouping = msg.useGrouping;
+    if (typeof msg.fontFamily === 'string') current.fontFamily = msg.fontFamily;
+    if (msg.fontSize === 'sm' || msg.fontSize === 'md' || msg.fontSize === 'lg' || msg.fontSize === 'xl') current.fontSize = msg.fontSize;
+    if (typeof msg.decimals === 'number') current.decimals = msg.decimals;
+    if (msg.roundMode === 'round' || msg.roundMode === 'ceil' || msg.roundMode === 'floor') current.roundMode = msg.roundMode;
     /* 开机自启动以宿主回发的实际状态为准（注册表真实状态） */
     if (msg.startOnBoot === true || msg.startOnBoot === false) current.startOnBoot = msg.startOnBoot;
 
@@ -751,6 +811,31 @@
     }
     if (bootSwitch && bootSwitch.addEventListener) {
       bootSwitch.addEventListener('keydown', onSwitchKey(toggleBoot));
+    }
+
+    /* 数字字体 / 字体大小 / 小数位数 / 舍入方式 */
+    fontSelect = doc.getElementById('settings-font');
+    decimalsSelect = doc.getElementById('settings-decimals');
+    roundSelect = doc.getElementById('settings-round');
+    if (fontSelect && fontSelect.addEventListener) {
+      fontSelect.addEventListener('change', function () { chooseFont(fontSelect.value); });
+    }
+    if (decimalsSelect && decimalsSelect.addEventListener) {
+      decimalsSelect.addEventListener('change', function () { chooseDecimals(decimalsSelect.value); });
+    }
+    if (roundSelect && roundSelect.addEventListener) {
+      roundSelect.addEventListener('change', function () { chooseRound(roundSelect.value); });
+    }
+
+    fontSizeButtons = [];
+    var sizeBtns = (doc.querySelectorAll ? doc.querySelectorAll('#settings-fontsize .seg-btn') : []) || [];
+    for (var s = 0; s < sizeBtns.length; s++) {
+      fontSizeButtons.push(sizeBtns[s]);
+      (function (btn) {
+        if (btn && btn.addEventListener) {
+          btn.addEventListener('click', function () { chooseFontSize(btn.getAttribute('data-size')); });
+        }
+      })(sizeBtns[s]);
     }
 
     /* 全局快捷键组：取值录制 + 重置 */

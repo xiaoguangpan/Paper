@@ -186,6 +186,7 @@ internal static class Strings
             ["err.recycleFailed"] = "送入回收站失败：{0}",
             ["err.recycleCode"] = "送入回收站失败（Shell 错误码 {0}）",
             ["err.recycleAborted"] = "删除操作被中止",
+            ["err.historyNotFound"] = "这条历史记录不存在（可能已被删除）",
 
             /* 消息桥的通用错误（回给页面、显示在底部状态栏） */
             ["err.parseFailed"] = "消息解析失败",
@@ -249,6 +250,7 @@ internal static class Strings
             ["err.recycleFailed"] = "Failed to move to the Recycle Bin: {0}",
             ["err.recycleCode"] = "Failed to move to the Recycle Bin (Shell error {0})",
             ["err.recycleAborted"] = "The delete operation was aborted",
+            ["err.historyNotFound"] = "This history entry no longer exists (it may have been deleted)",
 
             ["err.parseFailed"] = "Failed to parse the message",
             ["err.missingCmd"] = "The message has no cmd field",
@@ -309,6 +311,7 @@ internal static class Strings
             ["err.recycleFailed"] = "ごみ箱への移動に失敗しました：{0}",
             ["err.recycleCode"] = "ごみ箱への移動に失敗しました（Shell エラー {0}）",
             ["err.recycleAborted"] = "削除操作が中止されました",
+            ["err.historyNotFound"] = "この履歴は存在しません（削除された可能性があります）",
 
             ["err.parseFailed"] = "メッセージの解析に失敗しました",
             ["err.missingCmd"] = "メッセージに cmd フィールドがありません",
@@ -369,6 +372,7 @@ internal static class Strings
             ["err.recycleFailed"] = "휴지통으로 이동 실패: {0}",
             ["err.recycleCode"] = "휴지통으로 이동 실패(Shell 오류 {0})",
             ["err.recycleAborted"] = "삭제 작업이 중단되었습니다",
+            ["err.historyNotFound"] = "이 기록은 존재하지 않습니다(삭제되었을 수 있습니다)",
 
             ["err.parseFailed"] = "메시지 분석 실패",
             ["err.missingCmd"] = "메시지에 cmd 필드가 없습니다",
